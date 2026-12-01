@@ -489,11 +489,11 @@ function originNotes(
     ...new Set(diagnostic.support.entries.flatMap((entry) => {
       if (entry.kind !== "note" || entry.origin.kind !== "source") return [];
       const anchor = entry.origin;
-      return claims.some((claim) =>
-          claim?.origin.kind === "source" &&
-          claim.origin.filePath === anchor.filePath &&
-          claim.origin.span.start === anchor.span.start &&
-          claim.origin.span.end === anchor.span.end
+      return [diagnostic.primary, ...claims.map((claim) => claim?.origin)].some((origin) =>
+          origin?.kind === "source" &&
+          origin.filePath === anchor.filePath &&
+          origin.span.start === anchor.span.start &&
+          origin.span.end === anchor.span.end
         )
         ? [entry.message.startsWith("Hint:") ? entry.message : `Hint: ${entry.message}`]
         : [];

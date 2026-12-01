@@ -59,6 +59,18 @@ function solveRewrittenFfi(original: Expr, callee: Expr) {
   if (callee.kind === "Var") activeFfiSolve?.(original, callee.name);
 }
 
+function authoredReceiverCallee(
+  callee: Expr,
+  call: Extract<Expr, { kind: "FfiCall" }>,
+): Expr {
+  if (callee.kind !== "Var" || call.receiver.kind !== "Var") return callee;
+  return {
+    ...callee,
+    sourceName: `${call.receiver.sourceName ?? call.receiver.name}.${call.path.join(".")}`,
+    node: call.receiver.node ?? call.node,
+  };
+}
+
 // Reflected lowering synthesizes its receiver argument. Retain the authored
 // receiver so editor occurrences keep their source location.
 function preserveReceiverArgs(args: Expr[], receiver: Expr): Expr[] {
@@ -140,7 +152,7 @@ export function rewriteExprCalls(
           solveRewrittenFfi(expr, reflected.callee);
           return {
             kind: "Call",
-            callee: reflected.callee,
+            callee: authoredReceiverCallee(reflected.callee, expr),
             args: rewriteArgsWithVariant(
               preserveReceiverArgs(reflected.args, expr.receiver),
               reflected.variant,
@@ -170,7 +182,7 @@ export function rewriteExprCalls(
             solveRewrittenFfi(expr, objectReceiver.callee);
             return {
               kind: "Call",
-              callee: objectReceiver.callee,
+              callee: authoredReceiverCallee(objectReceiver.callee, expr),
               args: rewriteArgsWithVariant(
                 preserveReceiverArgs(objectReceiver.args, expr.receiver),
                 objectReceiver.variant,
@@ -348,7 +360,13 @@ export function rewriteExprCalls(
         if (receiver) {
           return {
             ...expr,
-            callee: receiver.callee,
+            callee: {
+              ...receiver.callee,
+              ...(receiver.callee.kind === "Var"
+                ? { sourceName: expr.callee.sourceName ?? expr.callee.name }
+                : {}),
+              node: expr.callee.node,
+            },
             args: rewriteArgsWithVariant(
               receiver.args,
               receiver.variant,

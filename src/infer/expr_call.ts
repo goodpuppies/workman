@@ -37,6 +37,7 @@ import { basisTypeIsHostOwned } from "../basis_manifest.ts";
 import type { InferContext } from "./context.ts";
 import { inferExpr } from "./expr.ts";
 import { lambdaTypingDialect } from "./expr_lambda.ts";
+import { callbackParameterOrderHint } from "./parameter_order_hint.ts";
 import { lookupLongValue } from "./environment.ts";
 import {
   recordConsumedFfiUse,
@@ -215,9 +216,21 @@ function inferApplicationInner(invocation: InvocationPlan, context: InferContext
     : [];
   const argTypes: Ty[] = [];
   for (const [index, argument] of args.entries()) {
-    const argumentType = index === 0 && pipedInput
-      ? pipedInput
-      : inferExpr(argument, context, expectedArgs[index]);
+    const orderHint = callbackParameterOrderHint(
+      argument,
+      expectedArgs[index],
+      calleeExpr,
+      context,
+    );
+    let argumentType: Ty;
+    try {
+      argumentType = index === 0 && pipedInput
+        ? pipedInput
+        : inferExpr(argument, context, expectedArgs[index]);
+    } catch (error) {
+      if (error instanceof FrontendDiagnosticError) orderHint?.(error);
+      throw error;
+    }
     recordConsumedFfiUse(facts, argumentType, {
       kind: isPipe && index === 0 ? "pipe" : "call",
       message: isPipe && index === 0
@@ -266,7 +279,7 @@ function inferApplicationInner(invocation: InvocationPlan, context: InferContext
           calleeExpr,
           callee,
           provenance,
-          calleeExpr.kind === "Var" ? calleeExpr.name : "callee",
+          calleeExpr.kind === "Var" ? calleeExpr.sourceName ?? calleeExpr.name : "callee",
         );
         // Same evidence as the whole-application constraint below, so a callee whose type came
         // from a call with missing arguments still blames that call.
@@ -338,7 +351,7 @@ function inferApplicationInner(invocation: InvocationPlan, context: InferContext
       calleeExpr,
       callee,
       provenance,
-      calleeExpr.kind === "Var" ? calleeExpr.name : "callee",
+      calleeExpr.kind === "Var" ? calleeExpr.sourceName ?? calleeExpr.name : "callee",
     );
     const argumentSources = {
       primarySource: "right" as const,
@@ -452,7 +465,7 @@ function inferApplicationInner(invocation: InvocationPlan, context: InferContext
               calleeExpr,
               callee,
               provenance,
-              calleeExpr.kind === "Var" ? calleeExpr.name : "callee",
+              calleeExpr.kind === "Var" ? calleeExpr.sourceName ?? calleeExpr.name : "callee",
             ),
             right: fnSource([callArgSource(args, argTypes, provenance)]),
           },
@@ -796,13 +809,12 @@ export function maxCallDepth(origins: EvidenceOrigin[]): number {
 
 export function callCalleeRelated(callee: Expr, type: Ty): EvidenceOrigin[] {
   if (!callee.node) return [];
+  const name = callee.kind === "Var" ? callee.sourceName ?? callee.name : "callee";
   return [{
-    signature: { name: callee.kind === "Var" ? callee.name : "callee", type },
+    signature: { name, type },
     // Rendered only if a diagnostic reads it, which is rare, while every call builds this.
     get message() {
-      return callee.kind === "Var"
-        ? `callee ${callee.name}: ${show(type)}`
-        : `callee: ${show(type)}`;
+      return callee.kind === "Var" ? `callee ${name}: ${show(type)}` : `callee: ${show(type)}`;
     },
     node: callee.node,
     span: callee.node.span,

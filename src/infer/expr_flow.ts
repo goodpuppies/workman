@@ -440,8 +440,15 @@ export function inferBinary(
         leftRole: "operator",
         rightRole: "operands",
       },
+      primarySource: "right",
       sources: {
-        left: { origin: { message: `operator ${expr.op}: ${quoteType(operatorType)}` } },
+        left: {
+          origin: {
+            message: `operator ${expr.op}: ${quoteType(operatorType)}`,
+            node: expr.node,
+            span: expr.node?.span,
+          },
+        },
         right: fnSource(
           [
             tupleSource([

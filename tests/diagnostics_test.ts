@@ -1052,6 +1052,32 @@ Deno.test("nested pattern mismatches retain the concrete payload origin", async 
   assertStringIncludes(origins, "app/nested.wm:2:8");
 });
 
+Deno.test("pattern-bound numeric operands retain the matched producer as their origin", async () => {
+  for (const nested of [false, true]) {
+    const source = `let digit = match(character) => {
+  "0" => { Some(${nested ? "(true, 0)" : "0"}) },
+  _ => { None }
+};
+let value: Int64 = 10;
+let bad = match(digit("0")) {
+  Some(${nested ? "(_, Var(next))" : "next"}) => { value * 10 + next },
+  None => { value }
+};`;
+    const error = await assertRejects(() => checkSource(source), FrontendDiagnosticError);
+    const rendered = formatDiagnostic(error.diagnostic, "event.wm", source);
+    const origins = rendered.split("-- Origins")[1];
+    assertStringIncludes(origins, "matched component: Int32.Int");
+    assertStringIncludes(origins, "event.wm:6:17");
+    assertStringIncludes(origins, "expression: Int64.Int");
+    assertStringIncludes(origins, "event.wm:5:20");
+    assertEquals(origins.includes("next: Int32.Int"), false);
+    assertEquals(error.diagnostic.primary.kind, "source");
+    if (error.diagnostic.primary.kind === "source") {
+      assertEquals(error.diagnostic.primary.span.start, source.lastIndexOf("next"));
+    }
+  }
+});
+
 Deno.test("match arm mismatch uses the shared neutral collision diagnostic", async () => {
   const source = `type AppError = | RenderError<String>;
 let renderErr = (e) => { RenderError(e) };
@@ -1227,6 +1253,128 @@ Deno.test("binary operand mismatch records an operator premise", async () => {
       .every((subject) => claimSubjects(error.diagnostic).includes(subject)),
     true,
   );
+});
+
+Deno.test("real division traces integer arithmetic back to its authored binding", async () => {
+  const previousColumns = Deno.env.get("COLUMNS");
+  try {
+    for (const product of ["count * 2", "2 * count"]) {
+      const source = `let count: Int32 = 1;\nlet bad = ${product} / 100;`;
+      const error = await assertRejects(() => checkSource(source), FrontendDiagnosticError);
+      assertEquals(error.diagnostic.failure.frame.rule, "InferBinary.OperatorOperands");
+      for (const width of [40, 120]) {
+        Deno.env.set("COLUMNS", String(width));
+        const rendered = formatDiagnostic(error.diagnostic, "division.wm", source);
+        const origins = rendered.split("-- Origins")[1];
+        assertStringIncludes(origins, "operator /");
+        assertStringIncludes(origins, "Real64.Real");
+        assertStringIncludes(origins, "Int32.Int");
+        assertStringIncludes(origins, "division.wm:2:");
+        assertStringIncludes(origins, "division.wm:1:");
+        assertStringIncludes(origins, "count: Int32 = 1;");
+      }
+    }
+  } finally {
+    if (previousColumns === undefined) Deno.env.delete("COLUMNS");
+    else Deno.env.set("COLUMNS", previousColumns);
+  }
+});
+
+Deno.test("reflected member argument errors identify the authored callee parameter", async () => {
+  const previousColumns = Deno.env.get("COLUMNS");
+  try {
+    for (const call of ["Buffer.alloc(size)", "Buffer :> .alloc(size)"]) {
+      const source = `from js.module("node:buffer") import { Buffer };
+let size: Int64 = 10;
+let bad = ${call};`;
+      const error = await assertRejects(() => checkSource(source), FrontendDiagnosticError);
+      assertEquals(error.diagnostic.code, "type.call-argument-mismatch");
+      for (const width of [40, 120]) {
+        Deno.env.set("COLUMNS", String(width));
+        const rendered = formatDiagnostic(error.diagnostic, "buffer.wm", source);
+        const origins = rendered.split("-- Origins")[1];
+        assertStringIncludes(origins, "Buffer.alloc parameter: Real64.Real");
+        assertStringIncludes(origins, "buffer.wm:3:11");
+        assertStringIncludes(origins, "expression: Int64.Int");
+        assertEquals(rendered.includes("__ffi_"), false);
+        assertEquals(rendered.includes("callee signature"), false);
+      }
+    }
+  } finally {
+    if (previousColumns === undefined) Deno.env.delete("COLUMNS");
+    else Deno.env.set("COLUMNS", previousColumns);
+  }
+});
+
+Deno.test("parameter origins retain earlier comparisons through monomorphic instantiation", async () => {
+  const helper = `let advance = (height) => {
+  if (height <= 1) { 1 } else { height - 1 }
+};\n`;
+  const root = Deno.cwd().replaceAll("\\", "/");
+  const filePath = `${root}/origin-scroll.wm`;
+  const helperPath = `${root}/origin-advance.wm`;
+  const previousColumns = Deno.env.get("COLUMNS");
+  try {
+    for (const imported of [false, true]) {
+      for (const comparison of ["offset < rows", "rows > offset"]) {
+        const source = (imported ? 'from "./origin-advance.wm" import { advance };\n' : helper) +
+          `record Viewport = { start: Int64, inset: Int64 };
+let rec locateFrom = (heights, offset: Int64, index) => {
+  match(heights) {
+    [] => { Viewport(index, 0) },
+    [height, ..rest] => {
+      let rows = advance(height);
+      if (${comparison}) {
+        Viewport(index, offset)
+      } else {
+        locateFrom(rest, offset - rows, index + 1)
+      }
+    }
+  }
+};`;
+        let error: FrontendDiagnosticError;
+        if (imported) {
+          const moduleError = await assertRejects(
+            () => checkVirtual(filePath, new Map([[filePath, source], [helperPath, helper]])),
+            ModuleAnalysisError,
+          );
+          if (!(moduleError.originalError instanceof FrontendDiagnosticError)) {
+            throw moduleError.originalError;
+          }
+          error = moduleError.originalError;
+        } else {
+          error = await assertRejects(() => checkSource(source), FrontendDiagnosticError);
+        }
+        // Preserve inference behavior and the failing use; improve its explanation.
+        assertEquals(error.diagnostic.failure.frame.rule, "InferCall.Argument");
+        assertEquals(error.diagnostic.primary.kind, "source");
+        if (error.diagnostic.primary.kind === "source") {
+          assertEquals(
+            error.diagnostic.primary.span.start,
+            source.indexOf("Viewport(index, offset)") + "Viewport(index, ".length,
+          );
+        }
+        const producer = imported ? "origin-advance.wm" : "origin-scroll.wm";
+        for (const width of [40, 120]) {
+          Deno.env.set("COLUMNS", String(width));
+          const rendered = formatDiagnostic(error.diagnostic, filePath, source);
+          const origins = rendered.split("-- Origins")[1];
+          assertStringIncludes(origins, `${producer}:2:3`);
+          assertStringIncludes(origins, "expression: Int32.Int");
+          assertEquals(origins.includes("offset: Int32.Int"), false);
+        }
+        const inspection = formatDiagnosticInspection(error.diagnostic, filePath, source);
+        assertStringIncludes(inspection, "advance call result: Int32.Int");
+        assertStringIncludes(
+          inspection,
+          `${comparison.includes("<") ? "right" : "left"} operand: Int32.Int`,
+        );
+      }
+    }
+  } finally {
+    if (previousColumns === undefined) Deno.env.delete("COLUMNS");
+    else Deno.env.set("COLUMNS", previousColumns);
+  }
 });
 
 Deno.test("panic message mismatch records a panic premise", async () => {

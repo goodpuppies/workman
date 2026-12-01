@@ -59,6 +59,11 @@ let right = foldRight([1, 2, 3], "", (item, acc) => { acc ++ Text.of(item) });
 // left is "123"; right is "321".
 ```
 
+When a two-parameter callback mixes up a record element and a numeric accumulator,
+a failed comparison or arithmetic operation can include a “Possible parameter order issue”
+hint. The checker uses the expected parameter types and record-field access to suggest a swap;
+the hint also applies to user-defined callback APIs. It does not reorder parameters automatically.
+
 `concat` flattens one list level. String concatenation expressions use `++`;
 joining a list of strings remains available through an explicit import of
 `basis/string.wm`'s `concat`.

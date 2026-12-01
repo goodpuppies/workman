@@ -6,15 +6,16 @@ import {
   BoolTy,
   CharTy,
   type Env,
+  fieldSelectableRecordTypes,
   fresh,
   freshIntegerLiteral,
   instantiate,
   instantiateRecordFields,
-  fieldSelectableRecordTypes,
   knownTypeInfos,
   named,
-  Real64Ty,
   prune,
+  Real64Ty,
+  type Scheme,
   StringTy,
   tuple,
   type Ty,
@@ -24,7 +25,12 @@ import {
   typeInfoById,
   VoidTy,
 } from "../types.ts";
-import { constrainAt, type TypeProvenance, type TypeSource } from "./provenance.ts";
+import {
+  constrainAt,
+  rememberPatternBindingSource,
+  type TypeProvenance,
+  type TypeSource,
+} from "./provenance.ts";
 import { expandCallArg } from "./shared.ts";
 import { lookupLongValue, type StrEnv } from "./environment.ts";
 import {
@@ -104,15 +110,17 @@ export function inferPattern(
     }
     case "PWildcard":
       return expected;
-    case "PVar":
+    case "PVar": {
       if (binders.has(p.name)) throw new Error(`duplicate pattern binder ${p.name}`);
       binders.add(p.name);
-      env.set(p.name, {
+      const scheme: Scheme = {
         vars: [],
         type: expected,
         status: "value",
         preserveStructuralRows: true,
-      });
+      };
+      env.set(p.name, scheme);
+      rememberPatternBindingSource(scheme, p, expectedSource, provenance);
       if (facts) {
         recordPatternFact(facts, p, {
           subject: "pattern",
@@ -121,6 +129,7 @@ export function inferPattern(
         });
       }
       return expected;
+    }
     case "PPinned": {
       const scheme = lookupPatternValue(env, strEnv, p.name, p.path);
       if (!scheme) throw new Error(`unknown pinned pattern ${p.name}`);

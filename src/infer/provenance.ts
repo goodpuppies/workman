@@ -737,13 +737,28 @@ export function rememberVariableSource(
   provenance: TypeProvenance,
 ): void {
   const definition = schemeSources.get(scheme);
+  const name = expr.sourceName ?? expr.name;
+  const resolved = expr.sourceName ? prune(type) : undefined;
+  // Instantiating a monomorphic parameter can flatten its bound variable to a
+  // concrete type. Its original scheme still carries the earlier constraint.
+  const committed = definition ? undefined : commitmentOriginForType(scheme.type, provenance);
   expressionSources.set(expr, {
-    ...(definition ?? sourceForExpr(expr, expr.name)),
-    origin: sourceForExpr(expr, expr.name).origin,
+    ...(definition ?? sourceForExpr(expr, name)),
+    origin: sourceForExpr(expr, name).origin,
     type,
     provenance,
-    derivedFrom: definition ? [definition] : undefined,
+    derivedFrom: definition ? [definition] : committed ? [{ origin: committed }] : undefined,
     instantiatedFrom: definition,
+    // Reflected helper parameters have no authored declaration. Attribute their
+    // requirements to the member the user called, rather than its generated import.
+    ...(resolved?.tag === "fn"
+      ? {
+        fnParams: resolved.params.map((parameter) => ({
+          origin: sourceForExpr(expr, `${name} parameter`).origin,
+          type: parameter,
+        })),
+      }
+      : {}),
     // The variable occurrence belongs to the caller; only definition children retain its unit.
     document: undefined,
   });
@@ -751,6 +766,28 @@ export function rememberVariableSource(
 
 export function rememberSchemeDeclarationSource(scheme: Scheme, origin: ConstraintOrigin): void {
   schemeSources.set(scheme, { origin, type: scheme.type });
+}
+
+export function rememberPatternBindingSource(
+  scheme: Scheme,
+  pattern: Extract<Pattern, { kind: "PVar" }>,
+  source: TypeSource | undefined,
+  provenance: TypeProvenance | undefined,
+): void {
+  if (!source) return;
+  schemeSources.set(scheme, {
+    ...source,
+    origin: {
+      message: `pattern ${pattern.name}`,
+      node: pattern.node,
+      span: pattern.node?.span,
+    },
+    type: scheme.type,
+    provenance,
+    derivedFrom: [source],
+    // The binder belongs to this unit; the matched value keeps its own document.
+    document: undefined,
+  });
 }
 
 export function rememberSchemeSource(

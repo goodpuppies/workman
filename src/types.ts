@@ -554,6 +554,7 @@ export function occurs(id: number, t: Ty): boolean {
 
 export type UnifyBind = (
   variable: Extract<Ty, { tag: "var" }>,
+  /** The stored binding target, retaining variable links needed to explain its origin. */
   target: Ty,
   path: DiffPath,
   targetSide: "left" | "right",
@@ -653,7 +654,7 @@ export function unify(
     if (b.tag !== "var") {
       for (const field of a.projectionFields ?? []) field.resolve(b, field);
     }
-    onBind?.(a, b, path, "right");
+    onBind?.(a, a.instance!, path, "right");
     return;
   }
   if (b.tag === "var") {
@@ -669,7 +670,7 @@ export function unify(
       b.equalityConstraint(a);
     }
     for (const field of b.projectionFields ?? []) field.resolve(a, field);
-    onBind?.(b, a, path, "left");
+    onBind?.(b, b.instance!, path, "left");
     return;
   }
   if (a.tag === "ffi") {
