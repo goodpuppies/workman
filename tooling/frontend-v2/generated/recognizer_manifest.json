@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "grammarHash": "6d103fafee485a773fc2988d47623c4640786888c05afe5ab16f6a46726f2e51",
+  "grammarHash": "f9460694e3e07dec5ab004446b7779718c0a0f54071c0f3ea9004b5c69137d39",
   "grammarPath": "src/grammar.peggy",
-  "ruleCount": 180,
+  "ruleCount": 181,
   "recoveryAnnotations": [
     {
       "rule": "TopPhrase",

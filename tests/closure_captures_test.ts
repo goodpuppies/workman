@@ -23,6 +23,8 @@ Deno.test("named match functions preserve capture clauses across parsing and for
       'let describe=match(input)||=>0=>"zero",_=>"other";',
       "let offset=1;let add=match(a,b)|offset|=>{(Var(x),Var(y))=>x+y+offset};",
       "let value=match(input)||=>{true=>1,false=>0} true;",
+      "let offset=1;let add=match(a:Int64,b)|offset|=>{(_,_)=>a+b+offset};",
+      "let add=match(a:Int64,b:Int64)||=>(_,_)=>a+b;",
     ]
   ) {
     const module = await parseCompilerModule(source);

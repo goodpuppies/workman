@@ -1032,15 +1032,23 @@ function projectExpr(node: WmVariant, context: Context): Expr {
       const captureNode = hasCaptures ? option(matchFields[4]) : undefined;
       const namesValue = matchFields[2];
       const armsValue = matchFields[(bare ? 5 : 6) + (hasCaptures ? 1 : 0)];
-      const names = list(namesValue).map(tokenText);
-      const params: Param[] = names.map((name) => ({
-        pattern: {
-          kind: "PVar",
-          name,
+      const params: Param[] = list(namesValue).map((value) => {
+        // Stage 0 uses bare tokens; the current Surface retains parameter annotations.
+        const parameter = record(value, "match function parameter").name === "ParameterNode"
+          ? projectParameter(variant(value), context)
+          : undefined;
+        if (parameter?.annotation) return parameter;
+        const name = parameter?.pattern.kind === "PVar" ? parameter.pattern.name : tokenText(value);
+        // Keep existing spans for unannotated match functions and their synthetic subjects.
+        return {
+          pattern: { kind: "PVar", name, node: nodeFor(context, spanOf(node)) },
           node: nodeFor(context, spanOf(node)),
-        },
-        node: nodeFor(context, spanOf(node)),
-      }));
+        };
+      });
+      const names = params.map((param) => {
+        if (param.pattern.kind !== "PVar") throw unsupported("match function parameter", node);
+        return param.pattern.name;
+      });
       const values: Expr[] = names.map((name) => ({
         kind: "Var",
         name,
@@ -1423,18 +1431,21 @@ function projectParameters(node: WmVariant, context: Context): Param[] {
   const parametersValue = node.name === "BareParametersNode"
     ? fields(node)[0]
     : fields(node, "ParametersNode")[1];
-  return list(parametersValue).map((parameterValue) => {
-    const parameter = variant(parameterValue, "ParameterNode");
-    const [patternNode, annotationValue] = fields(parameter);
-    const annotationNode = option(annotationValue);
-    return {
-      pattern: projectPattern(variant(patternNode), context, "param"),
-      ...(annotationNode
-        ? { annotation: projectTypeAnnotation(variant(annotationNode), context) }
-        : {}),
-      node: nodeFor(context, spanOf(parameter)),
-    };
-  });
+  return list(parametersValue).map((value) =>
+    projectParameter(variant(value, "ParameterNode"), context)
+  );
+}
+
+function projectParameter(parameter: WmVariant, context: Context): Param {
+  const [patternNode, annotationValue] = fields(parameter);
+  const annotationNode = option(annotationValue);
+  return {
+    pattern: projectPattern(variant(patternNode), context, "param"),
+    ...(annotationNode
+      ? { annotation: projectTypeAnnotation(variant(annotationNode), context) }
+      : {}),
+    node: nodeFor(context, spanOf(parameter)),
+  };
 }
 
 function projectBlock(node: WmVariant, context: Context): Expr {

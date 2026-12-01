@@ -217,6 +217,20 @@ let rec facAnonymous = match 0 => 1, Var(n) => n * facAnonymous(n - 1);
 let flag = match true => 1, false => 0;
 ```
 
+Named match-function parameters accept the same type annotations as lambda parameters:
+
+```wm
+let rec contentExtent = match(extents: List<Int64>, overlap: Int64) => {
+  ([], _) => { 0 },
+  ([extent], _) => { extent },
+  ([extent, ..tail], _) => {
+    (if (extent > overlap) { extent - overlap } else { 0 }) + contentExtent(tail, overlap)
+  },
+};
+```
+
+Annotations are optional on each parameter and also work with braceless arms.
+
 Braced match functions support direct application with or without named parameters:
 
 ```wm
@@ -230,8 +244,8 @@ parentheses before the argument. Compact `}true` is a syntax error.
 The named form keeps `x` available inside the arms. Group a braceless match function in
 parentheses before applying it directly.
 
-The prefix `match (identifiers) =>` is reserved for the named form, even if its
-arm list is invalid. For an anonymous match whose first pattern has that shape,
+The prefix `match (identifiers) =>`, with optional parameter annotations, is reserved for the
+named form, even if its arm list is invalid. For an anonymous match whose first pattern has that shape,
 keep the braces: `match { (a, b) => _ => 0 }`. Here `a` and `b` are pinned values
 in a tuple pattern; `match(a, b) => _ => 0` instead names two function parameters.
 

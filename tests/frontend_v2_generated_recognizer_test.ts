@@ -92,7 +92,7 @@ Deno.test("frontend-v2 generated WM recognizer files are reproducible and bounde
 
 Deno.test("frontend-v2 formatting Surface schema classifies the complete grammar", () => {
   assertEquals(surfaceRuleCoverage(grammar), {
-    classified: 180,
+    classified: 181,
     missing: [],
     unknown: [],
     duplicates: [],
@@ -690,6 +690,43 @@ Deno.test("frontend-v2 formats anonymous match functions in pipelines", async ()
   const second = surfaceParser.formatSurfaceSource(expected);
   assertEquals(second.name, "Some");
   assertEquals(second.a0, expected);
+});
+
+Deno.test("frontend-v2 preserves named match parameter annotations in formatting and source spans", async () => {
+  for (
+    const source of [
+      "let f=match(xs:List<Int64>,overlap:Int64,)=>{([],_)=>0,(_,_)=>overlap};",
+      "let f=match(xs:List<Int64>,overlap)=> ([],_)=>0,(_,_)=>overlap;",
+    ]
+  ) {
+    const before = await parse(source);
+    const declaration = before.decls[0];
+    if (declaration.kind !== "LetDecl") throw new Error("expected let declaration");
+    const fn = declaration.bindings[0].value;
+    if (fn.kind !== "Lambda") throw new Error("expected match function");
+    assertEquals(fn.params[0].annotation?.kind, "TName");
+    const annotation = fn.params[0].annotation!;
+    assertEquals(
+      source.slice(annotation.node!.span.start, annotation.node!.span.end),
+      "List<Int64>",
+    );
+    assertEquals(
+      source.slice(fn.params[0].pattern.node!.span.start, fn.params[0].pattern.node!.span.end),
+      "xs",
+    );
+    for (
+      const format of [surfaceParser.formatSurfaceSource, surfaceParser.formatSurfaceSourceFix]
+    ) {
+      const formatted = format(source);
+      assertEquals(formatted.name, "Some");
+      assertStringIncludes(formatted.a0, "xs: List<Int64>");
+      assertEquals(
+        normalizeFrontendSemanticAst(await parse(formatted.a0)),
+        normalizeFrontendSemanticAst(before),
+      );
+      assertEquals(format(formatted.a0).a0, formatted.a0);
+    }
+  }
 });
 
 Deno.test("frontend-v2 constructs and canonically renders generated import captures", () => {

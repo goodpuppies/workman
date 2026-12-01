@@ -401,10 +401,10 @@ MatchExpr
 MatchFn
   = "match" _ "(" _ names:MatchFnParams _ ")" captureClause:CaptureClause? _ "=>" _ arms:("{" _ items:MatchArmList _ "}" { return items; } / items:BareMatchArmList { return items; })
     {
-      const params = names.map((name) => at({ pattern: at({ kind: "PVar", name }, location()) }, location()));
+      const params = names;
       const value = names.length === 1
-        ? at({ kind: "Var", name: names[0] }, location())
-        : at({ kind: "Tuple", items: names.map((name) => at({ kind: "Var", name }, location())) }, location());
+        ? at({ kind: "Var", name: names[0].pattern.name }, location())
+        : at({ kind: "Tuple", items: names.map((param) => at({ kind: "Var", name: param.pattern.name }, location())) }, location());
       return at({ kind: "Lambda", params, directives: [], captureClause: captureClause ?? undefined, body: at({ kind: "Match", value, arms }, location()) }, location());
     }
 
@@ -414,7 +414,10 @@ AnonymousMatchFn
   / "match" _ !("(" _ MatchFnParams _ ")" CaptureClause? _ "=>") arms:BareMatchArmList
     { return anonymousMatchFn(arms, location()); }
 
-MatchFnParams = first:Identifier rest:(_ "," _ n:Identifier { return n; })* _ ","? { return [first, ...rest]; }
+MatchFnParams = first:MatchFnParam rest:(_ "," _ n:MatchFnParam { return n; })* _ ","? { return [first, ...rest]; }
+MatchFnParam = name:Identifier ann:(_ value:TypeAnn { return value; })? {
+  return at({ pattern: at({ kind: "PVar", name }, location()), annotation: ann ?? undefined }, location());
+}
 
 MatchArmList = first:MatchArm rest:(_ "," _ a:MatchArm { return a; })* _ ","? { return [first, ...rest]; }
 BareMatchArmList = first:MatchArm rest:(_ "," _ a:MatchArm { return a; })* { return [first, ...rest]; }

@@ -35,26 +35,26 @@ const grammar = parseWorkmanGrammar(grammarSource, "src/grammar.peggy");
 
 Deno.test("frontend-v2 grammar IR normalizes every current Peggy construct", () => {
   const inventory = inventoryGrammar(grammar);
-  assertEquals(inventory.ruleCount, 180);
+  assertEquals(inventory.ruleCount, 181);
   assertEquals(inventory.unresolvedRuleReferences, []);
   assertEquals(inventory.actionClassifications, {
     mechanical: 0,
     named: 0,
-    unclassified: 279,
+    unclassified: 281,
   });
   assertEquals(inventory.expressionKinds, {
-    action: 278,
+    action: 280,
     any: 4,
     choice: 86,
     class: 60,
     group: 34,
-    labeled: 381,
+    labeled: 384,
     literal: 416,
     oneOrMore: 14,
-    optional: 113,
-    ruleRef: 901,
+    optional: 114,
+    ruleRef: 904,
     semanticAnd: 1,
-    sequence: 300,
+    sequence: 302,
     simpleNot: 56,
     text: 8,
     zeroOrMore: 63,
@@ -70,13 +70,13 @@ Deno.test("frontend-v2 grammar IR and action identities are deterministic", () =
 Deno.test("frontend-v2 grammar IR has a reproducible structural golden", async () => {
   assertEquals(
     await hashGrammarIr(grammar),
-    "6d103fafee485a773fc2988d47623c4640786888c05afe5ab16f6a46726f2e51",
+    "f9460694e3e07dec5ab004446b7779718c0a0f54071c0f3ea9004b5c69137d39",
   );
 });
 
 Deno.test("frontend-v2 classifies every Peggy action without evaluating JavaScript", () => {
   const actions = classifyGrammarActions(grammar.actions);
-  assertEquals(actions.filter((action) => action.kind === "mechanical").length, 268);
+  assertEquals(actions.filter((action) => action.kind === "mechanical").length, 270);
   assertEquals(
     actions.filter((action) => action.kind === "named").map((action) => action.actionId),
     [

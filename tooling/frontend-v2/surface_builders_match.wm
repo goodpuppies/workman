@@ -1,13 +1,14 @@
 from "./generated/surface_types.wm" import {
   Span, SurfaceToken, SurfaceNode, MatchArmNode, MatchExpressionNode, MatchFunctionNode, BareMatchFunctionNode,
-  AnonymousMatchFunctionNode, BareAnonymousMatchFunctionNode, TupleExpressionNode
+  AnonymousMatchFunctionNode, BareAnonymousMatchFunctionNode, TupleExpressionNode,
+  ParameterNode, VariablePatternNode
 };
 from "./surface_parse_value.wm" import {
   ParseValue, EmptyParseValue, TokenParseValue, SequenceParseValue, ChoiceParseValue,
   NodeParseValue, NodeListParseValue, TokenListParseValue, RuleParseValue, OptionalParseValue
 };
 from "./surface_builder_support.wm" import {
-  collectNodes, collectTokens, firstTokenWithText, lastTokenWithText, surfaceValue
+  collectNodes, collectTokens, firstNode, firstTokenWithText, lastTokenWithText, surfaceValue
 };
 from "./surface_builders_pattern.wm" import { optionalNodeFromValue };
 
@@ -69,10 +70,22 @@ let buildMatchExpr = (value: ParseValue, span: Span) => {
 };
 
 let buildMatchFnParams = (value: ParseValue, span: Span) => {
-  TokenListParseValue(
-    collectTokens(value)
-      :> List.filter((value: SurfaceToken) => { value.kind == "Identifier" })
-  )
+  NodeListParseValue(collectNodes(value))
+};
+
+let buildMatchFnParam = (value: ParseValue, span: Span) => {
+  match(value) {
+    SequenceParseValue([TokenParseValue(name), OptionalParseValue(annotation)]) => {
+      let annotationNode = match(annotation) {
+        Some(value) => { firstNode(value) },
+        None => { None },
+      };
+      NodeParseValue(ParameterNode(
+        VariablePatternNode(name, name.span), annotationNode, span,
+      ))
+    },
+    _ => { RuleParseValue("MatchFnParam", value, span) },
+  }
 };
 
 let buildMatchFn = (value: ParseValue, span: Span) => {
@@ -82,7 +95,7 @@ let buildMatchFn = (value: ParseValue, span: Span) => {
       EmptyParseValue,
       TokenParseValue(open),
       EmptyParseValue,
-      TokenListParseValue(names),
+      NodeListParseValue(names),
       EmptyParseValue,
       TokenParseValue(close),
       OptionalParseValue(captures),
@@ -115,7 +128,7 @@ let buildMatchFn = (value: ParseValue, span: Span) => {
     SequenceParseValue([
       TokenParseValue(matchToken), EmptyParseValue,
       TokenParseValue(open), EmptyParseValue,
-      TokenListParseValue(names), EmptyParseValue,
+      NodeListParseValue(names), EmptyParseValue,
       TokenParseValue(close), OptionalParseValue(captures), EmptyParseValue,
       TokenParseValue(arrow), EmptyParseValue,
       ChoiceParseValue(1, NodeListParseValue(arms)),

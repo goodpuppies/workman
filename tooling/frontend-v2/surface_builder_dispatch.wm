@@ -30,7 +30,7 @@ from "./surface_builders_record_pattern.wm" import {
   buildRecordPattern, buildRecordPatternField
 };
 from "./surface_builders_match.wm" import {
-  buildMatchArm, buildMatchExpr, buildMatchFnParams, buildMatchFn,
+  buildMatchArm, buildMatchExpr, buildMatchFnParams, buildMatchFnParam, buildMatchFn,
   buildAnonymousMatchFn
 };
 from "./surface_builders_decl.wm" import {
@@ -151,6 +151,7 @@ let buildRuleValue = (name: String, value: ParseValue, span: Span, source: Strin
             "MatchArm" => { buildMatchArm(value, span) },
             "MatchExpr" => { buildMatchExpr(value, span) },
             "MatchFnParams" => { buildMatchFnParams(value, span) },
+            "MatchFnParam" => { buildMatchFnParam(value, span) },
             "MatchFn" => { buildMatchFn(value, span) },
             "AnonymousMatchFn" => { buildAnonymousMatchFn(value, span) },
             "BlockSeqItem" => { buildBlockSeqItem(value, span) },

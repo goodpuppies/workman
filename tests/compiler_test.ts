@@ -116,7 +116,9 @@ Deno.test("arity raises match functions over tuples, and drops a local's tupled 
   `);
 
   // Both get a direct entry; the self tail call is a loop over the scalarized pair.
-  const go = js.match(/const (go_\d+__wm_d2) = \(__wm_scalar_\d+_0, __wm_scalar_\d+_1\) => \{\n__wm_tail_\d+: while \(true\)/);
+  const go = js.match(
+    /const (go_\d+__wm_d2) = \(__wm_scalar_\d+_0, __wm_scalar_\d+_1\) => \{\n__wm_tail_\d+: while \(true\)/,
+  );
   assertEquals(go !== null, true, js);
   assertEquals(/size_\d+__wm_d2 = \(__wm_scalar_/.test(js), true);
   // Only called directly, the local needs no tupled entry; the top-level function keeps its own.
@@ -326,6 +328,33 @@ Deno.test("inferred match function type reflects constructor payload constraints
     };
   `);
   expectBinding(result.env, "get", { type: "Option<Int32.Int> -> Int32.Int", vars: 0 });
+});
+
+Deno.test("named match functions check optional parameter annotations", async () => {
+  const result = await checkSource(`
+    let rec contentExtent = match(extents: List<Int64>, overlap: Int64) => {
+      ([], _) => { 0 },
+      ([extent], _) => { extent },
+      ([extent, ..tail], _) => {
+        (if (extent > overlap) { extent - overlap } else { 0 }) + contentExtent(tail, overlap)
+      },
+    };
+    let mixed = match(value: Int64, extra) => (_, _) => (value, extra);
+    let identity = match(value: Int64,) => _ => value;
+    let total = contentExtent([3, 5], 1);
+  `);
+  expectBinding(result.env, "contentExtent", {
+    type: "(List<Int64.Int>, Int64.Int) -> Int64.Int",
+    vars: 0,
+  });
+  expectBinding(result.env, "mixed", { type: "(Int64.Int, 'a) -> (Int64.Int, 'a)", vars: 1 });
+  expectBinding(result.env, "identity", { type: "Int64.Int -> Int64.Int", vars: 0 });
+  expectBinding(result.env, "total", { type: "Int64.Int", vars: 0 });
+  await assertRejects(
+    () => checkSource('let bad = match(value: Int64) => { _ => { value ++ "!" } };'),
+    Error,
+    "InferAnnotation.ParameterMatchesAnnotation",
+  );
 });
 
 Deno.test("single-item alias declarations are transparent in inferred types", async () => {
