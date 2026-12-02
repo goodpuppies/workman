@@ -198,7 +198,10 @@ export function renderDiagnosticSummary(diagnostic: FrontendDiagnostic): string 
 
 export function isNeutralHmCollision(diagnostic: FrontendDiagnostic): boolean {
   return diagnostic.code === "type.call-argument-mismatch" ||
-    diagnostic.code === "type.match-arm-results-disagree";
+    diagnostic.code === "type.match-arm-results-disagree" ||
+    diagnostic.failure.frame.rule.startsWith("InferBinary.") ||
+    diagnostic.failure.frame.rule === "Ffi.ReflectedResult" &&
+      diagnostic.failure.frame.subject.startsWith("operator ");
 }
 
 export function typeSnapshotRendered(diagnostic: FrontendDiagnostic, id: string): string {

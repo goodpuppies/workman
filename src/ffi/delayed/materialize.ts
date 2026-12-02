@@ -223,24 +223,34 @@ function solveReflectedFfiConstraints(
     try {
       unify(actual, required);
     } catch (error) {
-      if (error instanceof TypeMismatchError && isCarrierMismatch(error.left, error.right)) {
+      if (
+        error instanceof TypeMismatchError && !isForeignStructuralMismatch(error.left, error.right)
+      ) {
         const origin = {
           message: `${describeFfiOriginal(original)} ${wrapped ? "success value" : "return type"}`,
           node: returnType?.node ?? original.node,
           span: returnType?.node?.span ?? original.node?.span,
         };
-        constrainAt(required, actual, original, undefined, [], undefined, origin, {
+        const requiredSource = sourceForFfiConstraint(placeholder, required, original.node);
+        const infix = requiredSource?.infix;
+        constrainAt(required, actual, original, undefined, [], undefined, {
+          ...(infix?.origin ?? origin),
+          primary: true,
+        }, {
           sources: {
-            left: sourceForFfiConstraint(placeholder, required),
+            left: requiredSource,
             right: { origin, type: actual },
           },
-          primarySource: "right",
+          primarySource: infix ? "expression" : "right",
+          context: infix
+            ? () => `operator ${infix.operator} operands must have compatible types`
+            : undefined,
           premise: {
             rule: "Ffi.ReflectedResult",
-            role: "reflected return type matches its use",
-            subject: describeFfiOriginal(original),
-            leftRole: "required type",
-            rightRole: "reflected return type",
+            role: "reflected result and its use have compatible types",
+            subject: infix ? `operator ${infix.operator}` : describeFfiOriginal(original),
+            leftRole: "use constraint",
+            rightRole: "reflected result",
           },
         });
       }
@@ -249,16 +259,12 @@ function solveReflectedFfiConstraints(
   });
 }
 
-function isCarrierMismatch(left: Ty, right: Ty): boolean {
+// Keep foreign record-projection failures on their dedicated member-access diagnostic path.
+function isForeignStructuralMismatch(left: Ty, right: Ty): boolean {
   const l = prune(left);
   const r = prune(right);
-  return isResultOrTask(l) !== isResultOrTask(r);
-}
-
-function isResultOrTask(type: Ty): boolean {
-  const target = prune(type);
-  return target.tag === "named" && (target.name === "Result" || target.name === "Task") &&
-    target.args.length === 2;
+  return l.tag === "named" && l.foreign === true && r.tag === "struct" ||
+    r.tag === "named" && r.foreign === true && l.tag === "struct";
 }
 
 function describeFfiOriginal(original: Expr): string {
@@ -415,7 +421,12 @@ export function materializeReceiverCall(
   selected.add(variant.internalName);
   return {
     kind: "Call",
-    callee: { kind: "Var", name: variant.internalName },
+    callee: {
+      kind: "Var",
+      name: variant.internalName,
+      sourceName: path.join("."),
+      node: original.node,
+    },
     args: [
       receiver,
       ...args.map((arg, index) =>

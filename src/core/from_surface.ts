@@ -35,7 +35,7 @@ import {
 } from "../ids.ts";
 import type { MaterializedGpuArtifacts } from "../gpu_artifact.ts";
 import { moduleId } from "../module_id.ts";
-import { carrierInfo } from "../infer/carriers.ts";
+import { carrierInfo, peelCarrier } from "../infer/carriers.ts";
 import { pipeInvocationPlan } from "../pipe_elaboration.ts";
 import { prune, show, type Ty, type TypeEnv, typeInfoByName } from "../types.ts";
 import type {
@@ -353,7 +353,9 @@ function coreExprFromSurface(expr: Expr, context?: CoreLoweringContext): CoreExp
       // A Real32 constant is rounded once here, as an integer literal is at emission.
       const type = context?.types.get(expr);
       const selected = type && numericType(prune(type));
-      const value = selected && selected.name === "Real32.Real" ? Math.fround(expr.value) : expr.value;
+      const value = selected && selected.name === "Real32.Real"
+        ? Math.fround(expr.value)
+        : expr.value;
       return { kind: "CoreFloat", value, node: expr.node };
     }
     // Character typing is complete; host Core stores the single scalar as text.
@@ -875,7 +877,22 @@ type OperatorHelpers = Readonly<{ binary: Readonly<Record<string, string>>; unar
 
 const arithmetic = (prefix: string, ops: readonly string[], unary = true): OperatorHelpers => ({
   binary: Object.fromEntries(
-    ops.map((op) => [op, `${prefix}_${{ "+": "add", "-": "sub", "*": "mul", "/": "div", "%": "rem" }[op]}`]),
+    ops.map((
+      op,
+    ) => [
+      op,
+      `${prefix}_${
+        {
+          "+": "add",
+          "-": "sub",
+          "*": "mul",
+          "/": "div",
+          "%": "rem",
+          "div": "div",
+          "mod": "mod",
+        }[op]
+      }`,
+    ]),
   ),
   ...(unary ? { unary: `${prefix}_neg` } : {}),
 });
@@ -888,12 +905,12 @@ const arithmetic = (prefix: string, ops: readonly string[], unary = true): Opera
  * negation. The shared Core keeps the operator for backends with native numeric types.
  */
 const NUMERIC_OPERATOR_HELPERS: Readonly<Record<string, OperatorHelpers>> = {
-  "Int32.Int": arithmetic("__wm_i32", ["+", "-", "*", "%"]),
-  "Int64.Int": arithmetic("__wm_i64", ["+", "-", "*", "%"]),
-  "Word8.Word": arithmetic("__wm_w8", ["+", "-", "*", "%"], false),
-  "Word16.Word": arithmetic("__wm_w16", ["+", "-", "*", "%"], false),
-  "Word32.Word": arithmetic("__wm_w32", ["+", "-", "*", "%"], false),
-  "Word64.Word": arithmetic("__wm_w64", ["+", "-", "*", "%"], false),
+  "Int32.Int": arithmetic("__wm_i32", ["+", "-", "*", "%", "div", "mod"]),
+  "Int64.Int": arithmetic("__wm_i64", ["+", "-", "*", "%", "div", "mod"]),
+  "Word8.Word": arithmetic("__wm_w8", ["+", "-", "*", "%", "div", "mod"], false),
+  "Word16.Word": arithmetic("__wm_w16", ["+", "-", "*", "%", "div", "mod"], false),
+  "Word32.Word": arithmetic("__wm_w32", ["+", "-", "*", "%", "div", "mod"], false),
+  "Word64.Word": arithmetic("__wm_w64", ["+", "-", "*", "%", "div", "mod"], false),
   "Real32.Real": arithmetic("__wm_f32", ["+", "-", "*", "/", "%"]),
 };
 
@@ -906,7 +923,7 @@ function numericOperator(
   if (!context || context.target === "shared") return undefined;
   const type = context.types.get(operand);
   if (!type) return undefined;
-  const selected = numericType(prune(type));
+  const selected = numericType(prune(peelCarrier(type, context.typeEnv)?.payload ?? type));
   const helpers = selected && NUMERIC_OPERATOR_HELPERS[selected.name];
   if (!helpers) return undefined;
   const helper = arity === "binary" ? helpers.binary[op] : op === "-" ? helpers.unary : undefined;
@@ -942,7 +959,7 @@ function carrierLiftedBinary(
       items: [
         carrierOperandExpr(expr.left, carrier, context),
         carrierOperandExpr(expr.right, carrier, context),
-        binaryOperatorFn(expr.op, expr.node, context),
+        binaryOperatorFn(expr.op, expr.node, context, expr.left),
       ],
       node: expr.node,
     },
@@ -1003,6 +1020,7 @@ function binaryOperatorFn(
   op: string,
   node: Expr["node"],
   context: CoreLoweringContext,
+  operand?: Expr,
 ): CoreExpr {
   const left = "__wm_left";
   const right = "__wm_right";
@@ -1021,7 +1039,9 @@ function binaryOperatorFn(
       },
       body: {
         kind: "CoreApp",
-        callee: { kind: "CoreVar", name: op, node },
+        callee: operand && (op === "div" || op === "mod")
+          ? numericOperator(op, operand, context, "binary") ?? { kind: "CoreVar", name: op, node }
+          : { kind: "CoreVar", name: op, node },
         arg: {
           kind: "CoreTuple",
           items: [

@@ -29,6 +29,7 @@ import {
   type Span,
   span,
   terminalWidth,
+  wrapDocument,
 } from "../../tooling/tuiman/document.ts";
 
 type ClaimEntry = Extract<SupportEntry, { kind: "claim" }>;
@@ -291,6 +292,9 @@ function renderNeutralTypeCollision(
       "",
       ...collisionLines,
       "",
+      ...infixOperandBreakdown(diagnostic, filePath, source, availableWidth).map((row) =>
+        plainText({ lines: [row] })
+      ),
       sectionHeader("Origins", columnWidth, availableWidth),
       "",
       ...renderAdaptiveColumns(originColumns, columnWidth, availableWidth),
@@ -417,6 +421,7 @@ function compactCollisionDocument(
         : [typeBulletLine(leftType), typeBulletLine(rightType)]),
     );
   }
+  lines.push(...infixOperandBreakdown(diagnostic, filePath, source, availableWidth));
   let leftCell = compactOriginCell(
     diagnostic,
     leftOriginType,
@@ -479,6 +484,64 @@ function compactCollisionDocument(
     span(`Hint: use wm err ${relativeFile(filePath)} to see a more detailed error`, "hint"),
   ));
   return { lines };
+}
+
+/** Local operand types complement provenance: an origin may be far from this expression. */
+function infixOperandBreakdown(
+  diagnostic: AuditableDiagnostic,
+  filePath: string | undefined,
+  source: string | undefined,
+  width: number,
+): Line[] {
+  if (diagnostic.failure.frame.rule !== "InferBinary.OperatorOperands") return [];
+  const rows: Line[] = [];
+  for (const subject of ["left operand", "right operand"]) {
+    const operand = diagnostic.support.entries.find((entry): entry is ClaimEntry =>
+      entry.kind === "claim" && entry.claim.kind === "has-type" &&
+      entry.claim.subject === subject
+    );
+    if (operand?.origin.kind !== "source" || operand.claim.kind !== "has-type") return [];
+    const document = sourceDocument(diagnostic, operand.origin, filePath, source);
+    if (!document.source || !spanWithinSource(document.source, operand.origin.span)) return [];
+    const text = sliceSource(document.source, operand.origin.span).replace(/\s+/g, " ").trim();
+    if (!text) return [];
+    rows.push(documentLine(
+      span(`  ${text}: `, "secondary"),
+      span(typeSnapshotRendered(diagnostic, operand.claim.type), "type"),
+    ));
+  }
+  // Matching operand types can still violate an operator's domain: integer / integer
+  // is invalid even though the operands agree. Show the admissible types from the
+  // recorded signature rather than implying the two operand rows contradict each other.
+  const constraint = findConstraintForFrame(diagnostic);
+  const signature = constraint &&
+    diagnostic.support.types.find((type) => type.id === constraint.left);
+  const domainId = signature?.shape.kind === "function" ? signature.shape.params[0] : undefined;
+  const domain = diagnostic.support.types.find((type) => type.id === domainId);
+  const requirements = domain?.shape.kind === "tuple"
+    ? domain.shape.items.map((id) => diagnostic.support.types.find((type) => type.id === id))
+    : [];
+  const required = requirements[0];
+  if (
+    requirements.length === 2 && required && required.rendered === requirements[1]?.rendered &&
+    (required.shape.kind === "primitive" ||
+      required.shape.kind === "anonymous-var" && required.shape.numeric &&
+        required.shape.numeric.length <= 6)
+  ) {
+    rows.unshift(documentLine(
+      span(`  ${diagnostic.failure.frame.subject} requires: `, "secondary"),
+      span(
+        required.shape.kind === "anonymous-var" && required.shape.numeric
+          ? required.shape.numeric.join(" or ")
+          : typeSnapshotRendered(diagnostic, required.id),
+        "type",
+      ),
+    ));
+  }
+  return [
+    documentLine(span(sectionHeader("Operands", width, width), "header")),
+    ...wrapDocument({ lines: rows }, width).lines,
+  ];
 }
 
 function originNotes(
@@ -1123,7 +1186,10 @@ function annotationMismatchSubject(
   diagnostic: AuditableDiagnostic,
   source: string | undefined,
 ): string {
-  if (diagnostic.failure.frame.rule === "Ffi.ReflectedResult") {
+  if (
+    diagnostic.failure.frame.rule === "Ffi.ReflectedResult" &&
+    !diagnostic.failure.frame.subject.startsWith("operator ")
+  ) {
     return diagnostic.failure.frame.subject;
   }
   const slot = annotationMismatchSlot(diagnostic);

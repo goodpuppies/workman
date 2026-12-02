@@ -44,6 +44,8 @@ const fixedOperators = [
   "-",
   "*",
   "/",
+  "div",
+  "mod",
   "%",
   "++",
   "<",

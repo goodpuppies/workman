@@ -293,7 +293,11 @@ function snapshotShape(type: Ty, writer: DiagnosticWriter): TypeSnapshotShape {
       return resolved.name
         ? { kind: "named-var", id: resolved.id, name: resolved.name }
         : resolved.numeric
-        ? { kind: "anonymous-var", id: resolved.id, numeric: resolved.numeric.candidates.map((type) => type.name) }
+        ? {
+          kind: "anonymous-var",
+          id: resolved.id,
+          numeric: resolved.numeric.candidates.map((type) => type.name),
+        }
         : { kind: "anonymous-var", id: resolved.id };
     case "ffi":
       return { kind: "ffi", id: resolved.id, path: resolved.path.join(".") };
@@ -337,9 +341,12 @@ function renderShape(shape: TypeSnapshotShape, renderedTypes: Map<TypeSnapshotId
     case "named-var":
       return shape.name;
     case "anonymous-var":
-      // A literal's few possible types say more than a variable (`1.5` is
-      // `Real64.Real or Real32.Real`); a whole operator class stays a variable.
-      return shape.numeric && shape.numeric.length <= 3 ? shape.numeric.join(" or ") : `'${shape.id}`;
+      // Real-only and integer-only domains are actionable in a collision. Keep the
+      // unrestricted arithmetic class generic, as it carries no further distinction.
+      return shape.numeric && (shape.numeric.length <= 3 ||
+          shape.numeric.every((name) => !name.startsWith("Real")))
+        ? shape.numeric.join(" or ")
+        : `'${shape.id}`;
     case "ffi":
       return `?ffi#${shape.id}:${shape.path}`;
     case "primitive":

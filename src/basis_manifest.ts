@@ -163,6 +163,8 @@ export const BASIS_OPERATORS: readonly BasisOperatorDescriptor[] = Object.freeze
   ["-", "number", "__wm_op_sub"],
   ["*", "number", "__wm_op_mul"],
   ["/", "number", "__wm_op_div"],
+  ["div", "number", "__wm_op_int_div"],
+  ["mod", "number", "__wm_op_int_mod"],
   ["%", "number", "__wm_op_mod"],
   ["++", "string", "__wm_op_concat"],
   ["<", "number-order", "__wm_op_lt"],

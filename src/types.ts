@@ -15,8 +15,8 @@ import { diagnosticError } from "./diagnostic_model.ts";
 import {
   exactInteger,
   INTEGER_LITERAL_TYPES,
-  type NumericType,
   NUMERIC_TYPES,
+  type NumericType,
   numericType,
 } from "./numeric.ts";
 import type { AstNode } from "./source.ts";
@@ -102,6 +102,7 @@ export type Scheme = {
   basis?: boolean;
   provenance?: TypeProvenanceNote[];
   jsImport?: boolean;
+  cImport?: boolean;
   /** A JS import whose type is its manual declaration (`isDeclaredUnsafeImportSpec`). */
   declaredJsImport?: boolean;
   imported?: boolean;
@@ -280,7 +281,7 @@ export type NumericConstraint = Readonly<{
   candidates: readonly NumericType[];
   /** `realDefault`: written in `@gpu` code, where an undecided literal is `Real64`. */
   literals: readonly { text: string; node?: Expr["node"]; realDefault?: boolean }[];
-  /** Arithmetic in `@gpu` code, where an undecided operator is `Real64` too. */
+  /** GPU arithmetic and undecided JS number inputs default to Real64. */
   realDefault?: boolean;
 }>;
 
@@ -302,9 +303,19 @@ export const operatorNumericConstraint = (
 ): NumericConstraint => ({ candidates, literals: [] });
 
 /** An operand of an overloaded operator, which accepts the types of its Appendix E class. */
-export function freshNumeric(name?: string, candidates: readonly NumericType[] = NUMERIC_TYPES): Ty {
+export function freshNumeric(
+  name?: string,
+  candidates: readonly NumericType[] = NUMERIC_TYPES,
+): Ty {
   const t = fresh(name) as Extract<Ty, { tag: "var" }>;
   markNumeric(t, operatorNumericConstraint(candidates));
+  return t;
+}
+
+/** A JS number input accepts every numeric representation, defaulting to Real64 if undecided. */
+export function freshJsNumber(): Ty {
+  const t = fresh() as Extract<Ty, { tag: "var" }>;
+  markNumeric(t, { ...operatorNumericConstraint(), realDefault: true });
   return t;
 }
 
@@ -429,10 +440,12 @@ const INT32_MAX = 2n ** 31n - 1n;
  * when the class has it, as SML defaults `int` (`(a, b) => a + b` is `(Int32, Int32) -> Int32`),
  * and `Real64` for the reals' class (`/`). Two Workman extensions take `Real64` too: integer
  * literals outside the `Int32` range, and literals and arithmetic in `@gpu` code, where shader
- * arithmetic is floating point.
+ * arithmetic is floating point. Undecided JS number inputs also default to Real64.
  */
 function numericDefault(constraint: NumericConstraint): Ty {
-  if (constraint.realDefault || constraint.literals.some((literal) => literal.realDefault)) return Real64Ty;
+  if (constraint.realDefault || constraint.literals.some((literal) => literal.realDefault)) {
+    return Real64Ty;
+  }
   const int32 = constraint.candidates.some((candidate) => candidate.name === "Int32.Int");
   const fits = constraint.literals.every((literal) => {
     const value = exactInteger(literal.text);
@@ -565,6 +578,8 @@ export type DeferFfiConstraint = (
   target: Ty,
   path: DiffPath,
   targetSide: "left" | "right",
+  /** The target before pruning, retaining the constraint's provenance links. */
+  unprunedTarget: Ty,
 ) => void;
 
 /** Bind to the last variable on the way to the resolved type, so unified variables stay shared. */
@@ -603,6 +618,15 @@ export function unify(
       absorbLinks(a, originalA, originalB);
     }
     return;
+  }
+  // Two unresolved overload classes can already be incompatible (for example a decimal
+  // operand passed to integer div). Preserve both classes and the constraint path before
+  // markNumeric attempts to merge them, so this is reported like any other type collision.
+  if (
+    a.tag === "var" && b.tag === "var" && a.numeric && b.numeric &&
+    !a.numeric.candidates.some((candidate) => b.numeric!.candidates.includes(candidate))
+  ) {
+    throw typeMismatchError(a, b, path, originalA, originalB);
   }
   // A type outside a numeric variable's class fails as it would against a type of the class,
   // which keeps existing diagnostics; check before binding so the variable stays intact. The
@@ -675,12 +699,12 @@ export function unify(
   }
   if (a.tag === "ffi") {
     rememberFfiConstraint(a, b);
-    onDeferFfi?.(a, b, path, "right");
+    onDeferFfi?.(a, b, path, "right", originalB);
     return;
   }
   if (b.tag === "ffi") {
     rememberFfiConstraint(b, a);
-    onDeferFfi?.(b, a, path, "left");
+    onDeferFfi?.(b, a, path, "left", originalA);
     return;
   }
   if (a.tag === "named" && b.tag === "struct") {

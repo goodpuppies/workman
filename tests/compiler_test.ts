@@ -229,7 +229,7 @@ Deno.test("rejects type errors", async () => {
   await assertRejects(
     () => checkSource("let nope = 1 + true;"),
     Error,
-    "type mismatch",
+    "type collision",
   );
 });
 

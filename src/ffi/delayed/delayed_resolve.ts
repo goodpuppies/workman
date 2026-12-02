@@ -49,6 +49,7 @@ import {
   jsRefHasMemberPath,
   jsRefMember,
   jsRefMemberTypeText,
+  jsRefMissingMember,
   jsRefTypeExpr,
   jsTypeExprValueRef,
   type JsTypeRef,
@@ -415,6 +416,7 @@ function resolveDelayedFfiGet(
         receiverCallFallible(foreign.ref),
       );
     }
+    rejectMissingJsMember(foreign.ref, expr);
     throw diagnosticError(
       new Error(`cannot resolve JS FFI property ${expr.path.join(".")} on ${foreign.ref.key}`),
       expr.node,
@@ -439,6 +441,7 @@ function resolveDelayedFfiGet(
       selected,
     );
   }
+  if (arrayRef) rejectMissingJsMember(arrayRef, expr);
   const expressionRef = expressionRefForReceiver(expr.receiver, receiver, ffi, valueRefs);
   if (expressionRef) {
     const member = jsRefMember(expressionRef, expr.path);
@@ -456,6 +459,7 @@ function resolveDelayedFfiGet(
         selected,
       );
     }
+    rejectMissingJsMember(expressionRef, expr);
   }
   if (
     receiverType && isJsObjectTy(receiverType) && expr.path.length === 1 && expr.path[0] === "at"
@@ -559,6 +563,23 @@ function rejectMissingRecordField(
   );
 }
 
+function rejectMissingJsMember(
+  ref: JsTypeRef,
+  expr: Extract<Expr, { kind: "FfiCall" | "FfiGet" }>,
+): void {
+  const missing = jsRefMissingMember(ref, expr.path);
+  if (!missing) return;
+  const reflected = jsRefTypeExpr(ref);
+  const receiver = missing.receiver.startsWith("__wm_") && reflected
+    ? typeExprKey(reflected).replace(/:(?:safe|unsafe)\b/g, "")
+    : missing.receiver;
+  throw diagnosticError(
+    new Error(`JavaScript type ${receiver} has no member ${missing.member}`),
+    expr.node,
+    "ffi.unknown-member",
+  );
+}
+
 function resolveDelayedFfiCall(
   expr: Extract<Expr, { kind: "FfiCall" }>,
   ffi: FfiElaboration,
@@ -598,6 +619,7 @@ function resolveDelayedFfiCall(
       );
     }
     const memberExists = jsRefHasMemberPath(foreign.ref, expr.path);
+    if (!memberExists) rejectMissingJsMember(foreign.ref, expr);
     const reflectedType = memberExists ? jsRefMemberTypeText(foreign.ref, expr.path) : undefined;
     throw diagnosticError(
       new Error(
@@ -640,6 +662,7 @@ function resolveDelayedFfiCall(
       resolveDelayedExpr,
     );
   }
+  if (arrayRef) rejectMissingJsMember(arrayRef, expr);
   if (
     receiverType && isJsObjectTy(receiverType) && expr.path.length === 1 && expr.path[0] === "at"
   ) {
@@ -737,6 +760,7 @@ function resolveDelayedFfiCall(
         resolveDelayedExpr,
       );
     }
+    rejectMissingJsMember(expressionRef, expr);
   }
   if (!receiverType || prune(receiverType).tag === "var") {
     const deepRecordCall = deepRecordReceiverCall(

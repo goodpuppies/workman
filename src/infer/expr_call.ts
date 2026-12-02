@@ -6,6 +6,7 @@ import {
   fn,
   fresh,
   freshFfi,
+  freshJsNumber,
   instantiateRecordFields,
   isLibraryErrorType,
   JsBoundaryError,
@@ -31,14 +32,16 @@ import {
   sourceForTypedExpr,
   tupleSource,
   type TypeProvenance,
+  type TypeSource,
 } from "./provenance.ts";
 import { callArg } from "./shared.ts";
 import { basisTypeIsHostOwned } from "../basis_manifest.ts";
 import type { InferContext } from "./context.ts";
 import { inferExpr } from "./expr.ts";
 import { lambdaTypingDialect } from "./expr_lambda.ts";
-import { callbackParameterOrderHint } from "./parameter_order_hint.ts";
+import { callbackParameterOrderHint, callbackSignatureOrderHint } from "./parameter_order_hint.ts";
 import { lookupLongValue } from "./environment.ts";
+import { numericType } from "../numeric.ts";
 import {
   recordConsumedFfiUse,
   recordExpectedExprType,
@@ -181,6 +184,10 @@ function inferApplicationInner(invocation: InvocationPlan, context: InferContext
     ? (env.get(calleeExpr.name)?.provenance ?? [])
     : [];
   const calleeFn = prune(callee);
+  const cImport = calleeExpr.kind === "Var" && (
+    env.get(calleeExpr.name)?.cImport ||
+    lookupLongValue(context.strEnv, pathOf(calleeExpr))?.cImport
+  );
   if (
     awaitsForeignCallee(calleeFn, facts) ||
     calleeFn.tag === "named" && calleeFn.foreignKey?.startsWith("callable:")
@@ -214,8 +221,23 @@ function inferApplicationInner(invocation: InvocationPlan, context: InferContext
   const expectedArgs = calleeFn.tag === "fn" && calleeFn.params.length === 1
     ? contextualCallArguments(calleeFn.params[0], args.length)
     : [];
+  // Reflected helpers have no authored parameter declaration. The requirement belongs
+  // to the argument at this use, rather than the generated import's whole pipe span.
+  const reflectedParameterSource = isJsImportCallee(calleeExpr, context) &&
+      calleeExpr.kind === "Var" && calleeExpr.sourceName &&
+      !env.get(calleeExpr.name)?.declaredJsImport && expectedArgs.length === args.length
+    ? reflectedArgumentSource(calleeExpr.sourceName, args, expectedArgs)
+    : undefined;
+  const signatureOrderHints: ((error: FrontendDiagnosticError) => void)[] = [];
   const argTypes: Ty[] = [];
   for (const [index, argument] of args.entries()) {
+    const signatureHint = callbackSignatureOrderHint(
+      argument,
+      expectedArgs[index],
+      calleeExpr,
+      context,
+    );
+    if (signatureHint) signatureOrderHints.push(signatureHint);
     const orderHint = callbackParameterOrderHint(
       argument,
       expectedArgs[index],
@@ -242,9 +264,9 @@ function inferApplicationInner(invocation: InvocationPlan, context: InferContext
     // whole-application constraint still owns the authored collision diagnostic.
     if (index < args.length - 1 && expectedArgs[index]) {
       const actual = isJsImportCallee(calleeExpr, context)
-        ? jsImportActualArg(expectedArgs[index]!, argumentType, typeEnv)
+        ? jsImportActualArg(expectedArgs[index]!, argumentType, typeEnv, undefined, true, !cImport)
         : argumentType;
-      const parameterSource = sourceAtPath(
+      const parameterSource = reflectedParameterSource ?? sourceAtPath(
         sourceForTypedExpr(calleeExpr, callee, provenance),
         [{ kind: "fn-param", index: 0 }],
       );
@@ -308,7 +330,8 @@ function inferApplicationInner(invocation: InvocationPlan, context: InferContext
           {
             primarySource: "right",
             sources: {
-              left: sourceAtPath(calleeSource, [{ kind: "fn-param", index: 0 }]),
+              left: reflectedParameterSource ??
+                sourceAtPath(calleeSource, [{ kind: "fn-param", index: 0 }]),
               right: callArgSource(args, partial, provenance),
             },
             premise: {
@@ -334,9 +357,16 @@ function inferApplicationInner(invocation: InvocationPlan, context: InferContext
     const expectedArg = calleeFn.params[0];
     let jsBoundaryVar = false;
     const actualArg = isJsImport
-      ? jsImportActualArg(calleeFn.params[0], arg, typeEnv, () => {
-        jsBoundaryVar = true;
-      })
+      ? jsImportActualArg(
+        calleeFn.params[0],
+        arg,
+        typeEnv,
+        () => {
+          jsBoundaryVar = true;
+        },
+        true,
+        !cImport,
+      )
       : arg;
     if (jsBoundaryVar) {
       // The broad Js.Value signature is instantiated per call site: record the callee at this
@@ -356,41 +386,49 @@ function inferApplicationInner(invocation: InvocationPlan, context: InferContext
     const argumentSources = {
       primarySource: "right" as const,
       sources: {
-        left: sourceAtPath(calleeSource, [{ kind: "fn-param", index: 0 }]),
+        left: reflectedParameterSource ??
+          sourceAtPath(calleeSource, [{ kind: "fn-param", index: 0 }]),
         right: callArgSource(args, argTypes, provenance),
       },
     };
-    if (isPipe) {
-      constrainPipe(expr, callee, actualArg, provenance, calleeExpr, args, argTypes);
-    } else {
-      constrainAt(
-        expectedArg,
-        actualArg,
-        argExpr,
-        undefined,
-        [...calleeRelated, ...calleeProvenance],
-        provenance,
-        {
-          message: "call argument",
-          node: expr.node,
-          span: expr.node?.span,
-          primary: true,
-          expectedCallTupleShape: callArity(calleeFn.params[0]),
-          actualCallTupleShape: callArity(arg),
-          callDepth,
-        },
-        {
-          ...argumentSources,
-          premise: {
-            code: "type.call-argument-mismatch",
-            rule: "InferCall.Argument",
-            role: "argument matches parameter",
-            subject: "call argument",
-            leftRole: "parameter",
-            rightRole: "argument",
+    try {
+      if (isPipe) {
+        constrainPipe(expr, callee, actualArg, provenance, calleeExpr, args, argTypes);
+      } else {
+        constrainAt(
+          expectedArg,
+          actualArg,
+          argExpr,
+          undefined,
+          [...calleeRelated, ...calleeProvenance],
+          provenance,
+          {
+            message: "call argument",
+            node: expr.node,
+            span: expr.node?.span,
+            primary: true,
+            expectedCallTupleShape: callArity(calleeFn.params[0]),
+            actualCallTupleShape: callArity(arg),
+            callDepth,
           },
-        },
-      );
+          {
+            ...argumentSources,
+            premise: {
+              code: "type.call-argument-mismatch",
+              rule: "InferCall.Argument",
+              role: "argument matches parameter",
+              subject: "call argument",
+              leftRole: "parameter",
+              rightRole: "argument",
+            },
+          },
+        );
+      }
+    } catch (error) {
+      if (error instanceof FrontendDiagnosticError) {
+        signatureOrderHints.forEach((hint) => hint(error));
+      }
+      throw error;
     }
     if (isPrintCall) assertPrintable(arg);
     // A declared unsafe import's signature is itself the trusted representation claim, so its
@@ -490,6 +528,21 @@ function inferApplicationInner(invocation: InvocationPlan, context: InferContext
   return result;
 }
 
+function reflectedArgumentSource(
+  calleeName: string,
+  args: Expr[],
+  expectedArgs: (Ty | undefined)[],
+): TypeSource {
+  const items = args.map((arg, index) => ({
+    ...sourceForExpr(
+      arg,
+      `${arg.kind === "Var" ? arg.sourceName ?? arg.name : "argument"} required by ${calleeName}`,
+    ),
+    type: expectedArgs[index],
+  }));
+  return items.length === 1 ? items[0] : tupleSource(items);
+}
+
 // A tuple/record destructure may constrain an unresolved FFI result before its
 // callable slot has a foreign type. Defer applications of those slots rather
 // than committing all uses to one native HM function signature.
@@ -572,6 +625,7 @@ function jsImportActualArg(
   typeEnv: TypeEnv,
   onJsBoundaryVar?: () => void,
   intoJs = true,
+  numericArguments = true,
 ): Ty {
   const expectedType = prune(expected);
   let actualType = prune(actual);
@@ -581,13 +635,35 @@ function jsImportActualArg(
     unify(actualType, Real64Ty);
     actualType = prune(actualType);
   }
-  // An Int32 is a JS number at runtime, so it may go wherever JS takes a number. Only values
-  // flowing into JS widen; a number JS hands back still has to be the Real64 it is.
-  if (intoJs && isPrim(expectedType, "Real64.Real") && isPrim(actualType, "Int32.Int")) {
-    return expectedType;
+  // JS number parameters accept numeric WM values without changing their WM type.
+  // Wide integers are converted exactly by the emitted boundary adapter.
+  if (intoJs && isPrim(expectedType, "Real64.Real") && numericArguments) {
+    if (numericType(actualType)) return expectedType;
+    if (actualType.tag === "var") {
+      unify(actualType, freshJsNumber());
+      return expectedType;
+    }
   }
+  if (
+    intoJs && !numericArguments && isPrim(expectedType, "Real64.Real") &&
+    isPrim(actualType, "Int32.Int")
+  ) return expectedType;
   if (isJsArrayType(expectedType, typeEnv) && isJsArrayType(actualType, typeEnv)) {
-    return actualType;
+    if (expectedType.tag === "named" && actualType.tag === "named") {
+      return {
+        ...actualType,
+        args: actualType.args.map((item, index) =>
+          jsImportActualArg(
+            expectedType.args[index] ?? item,
+            item,
+            typeEnv,
+            onJsBoundaryVar,
+            intoJs,
+            numericArguments,
+          )
+        ),
+      };
+    }
   }
   if (
     isJsArrayType(expectedType, typeEnv) &&
@@ -636,15 +712,36 @@ function jsImportActualArg(
   if (expectedType.tag === "fn" && actualType.tag === "fn") {
     return fn(
       actualType.params.map((param, i) =>
-        jsImportActualArg(expectedType.params[i] ?? param, param, typeEnv, onJsBoundaryVar, !intoJs)
+        jsImportActualArg(
+          expectedType.params[i] ?? param,
+          param,
+          typeEnv,
+          onJsBoundaryVar,
+          !intoJs,
+          numericArguments,
+        )
       ),
-      jsImportActualArg(expectedType.result, actualType.result, typeEnv, onJsBoundaryVar, intoJs),
+      jsImportActualArg(
+        expectedType.result,
+        actualType.result,
+        typeEnv,
+        onJsBoundaryVar,
+        intoJs,
+        numericArguments,
+      ),
     );
   }
   if (expectedType.tag === "tuple" && actualType.tag === "tuple") {
     return tuple(
       actualType.items.map((item, i) =>
-        jsImportActualArg(expectedType.items[i] ?? item, item, typeEnv, onJsBoundaryVar, intoJs)
+        jsImportActualArg(
+          expectedType.items[i] ?? item,
+          item,
+          typeEnv,
+          onJsBoundaryVar,
+          intoJs,
+          numericArguments,
+        )
       ),
     );
   }
@@ -654,7 +751,14 @@ function jsImportActualArg(
     return {
       ...actualType,
       args: actualType.args.map((item, i) =>
-        jsImportActualArg(expectedType.args[i] ?? item, item, typeEnv, onJsBoundaryVar, intoJs)
+        jsImportActualArg(
+          expectedType.args[i] ?? item,
+          item,
+          typeEnv,
+          onJsBoundaryVar,
+          intoJs,
+          numericArguments,
+        )
       ),
     };
   }
@@ -710,6 +814,7 @@ function isRecordType(type: Ty, typeEnv: TypeEnv): boolean {
 
 function isJsPrimitiveType(type: Ty): boolean {
   const t = prune(type);
+  if (numericType(t)) return true;
   return t.tag === "prim" &&
     (t.name === "String" || t.name === "Real64.Real" || t.name === "Int32.Int" ||
       t.name === "Bool" || t.name === "Void");
@@ -738,6 +843,7 @@ function assertJsCompatible(type: Ty, typeEnv: TypeEnv) {
       t.fields.forEach((field) => assertJsCompatible(field.type, typeEnv));
       return;
     case "named":
+      if (numericType(t)) return;
       if (
         t.name === "Js.Value" || t.name === "Js.Object" || t.name === "Js.Error" ||
         t.name === "Js.ArrayLike"

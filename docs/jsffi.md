@@ -325,6 +325,9 @@ When reflection fails, diagnostics distinguish a missing JavaScript member from 
 whose TypeScript signature Workman cannot represent. The latter diagnostic includes the reflected
 signature where possible. A simple compatible TS signature that nevertheless fails to flow through
 Workman is an implementation bug, not evidence that the API needs a shim or manual typing.
+A missing method on a known receiver reports its name directly, such as
+`JavaScript type Buffer<ArrayBuffer> has no member writeUInt64LE`, before its result can cause a
+secondary type mismatch. Opaque receivers and string-indexed JavaScript types retain dynamic access.
 
 ## Deno APIs
 

@@ -440,7 +440,7 @@ export function inferBinary(
         leftRole: "operator",
         rightRole: "operands",
       },
-      primarySource: "right",
+      primarySource: "expression",
       sources: {
         left: {
           origin: {
@@ -588,9 +588,7 @@ function binaryContext(
   if (!param || param.kind !== "fn-param" || param.index !== 0) return `operator ${operator}`;
   const item = path[1];
   if (!item || item.kind !== "tuple-item") return `operator ${operator}`;
-  return item.index === 0
-    ? `operator ${operator} left operand`
-    : `operator ${operator} right operand`;
+  return `operator ${operator} operands must have compatible types`;
 }
 
 function rejectEscapedUnresolvedFfi(expr: Expr, type: Ty, typeEnv: TypeEnv) {

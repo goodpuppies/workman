@@ -63,6 +63,10 @@ When a two-parameter callback mixes up a record element and a numeric accumulato
 a failed comparison or arithmetic operation can include a “Possible parameter order issue”
 hint. The checker uses the expected parameter types and record-field access to suggest a swap;
 the hint also applies to user-defined callback APIs. It does not reorder parameters automatically.
+It also checks callbacks whose bodies infer successfully but whose parameter types disagree with
+the call, such as a string accumulator paired with an integer element. A swap is suggested only
+when it makes the complete callback signature compatible, including the return type; ambiguous
+swaps and swaps that leave other type conflicts receive no hint.
 
 `concat` flattens one list level. String concatenation expressions use `++`;
 joining a list of strings remains available through an explicit import of

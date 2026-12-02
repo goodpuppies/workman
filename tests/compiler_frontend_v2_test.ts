@@ -426,13 +426,13 @@ Deno.test("compiler v2 supports distinct character expressions and patterns", as
     const invalid of [
       `let bad: String = 'a';`,
       `let bad: Char = "a";`,
-      `let bad = 'a' == "a";`,
       `let bad = match("a") { 'a' => { true }, _ => { false } };`,
       `let 'a' = "a";`,
     ]
   ) {
     await assertRejects(() => checkSource(invalid), Error, "type mismatch");
   }
+  await assertRejects(() => checkSource(`let bad = 'a' == "a";`), Error, "type collision");
 });
 
 Deno.test("compiler v2 preserves primed names in locals, records, constructors and imports", async () => {

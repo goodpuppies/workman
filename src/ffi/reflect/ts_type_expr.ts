@@ -33,7 +33,18 @@ export function typeExprKey(type: TypeExpr): string {
 
 function tsNamedType(type: Extract<TypeExpr, { kind: "TName" }>): string {
   if (type.name === "String") return "string";
-  if (type.name === "Real64.Real" || type.name === "Int32.Int") return "number";
+  if (
+    [
+      "Real64.Real",
+      "Real32.Real",
+      "Int32.Int",
+      "Int64.Int",
+      "Word8.Word",
+      "Word16.Word",
+      "Word32.Word",
+      "Word64.Word",
+    ].includes(type.name)
+  ) return "number";
   if (type.name === "Bool") return "boolean";
   if (type.name === "Void") return "void";
   if (type.name === "Js.Value") return "any";

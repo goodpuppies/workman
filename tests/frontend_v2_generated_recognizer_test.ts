@@ -692,6 +692,29 @@ Deno.test("frontend-v2 formats anonymous match functions in pipelines", async ()
   assertEquals(second.a0, expected);
 });
 
+Deno.test("frontend-v2 binary chains retain each intermediate expression's source range", async () => {
+  for (
+    const [expression, left, right] of [
+      ["offset + 12 + size", "offset + 12", "size"],
+      ["offset + 12 * size", "offset", "12 * size"],
+      ["offset * 12 + size", "offset * 12", "size"],
+      ["offset - 12 - size", "offset - 12", "size"],
+    ]
+  ) {
+    const source = `let next = ${expression};`;
+    const module = await parse(source);
+    const declaration = module.decls[0];
+    if (declaration.kind !== "LetDecl") throw new Error("expected binding");
+    const binary = declaration.bindings[0].value;
+    if (binary.kind !== "Binary") throw new Error("expected binary expression");
+    const text = (node: { span: { start: number; end: number } } | undefined) =>
+      node && source.slice(node.span.start, node.span.end);
+    assertEquals(text(binary.node), expression);
+    assertEquals(text(binary.left.node), left);
+    assertEquals(text(binary.right.node), right);
+  }
+});
+
 Deno.test("frontend-v2 preserves named match parameter annotations in formatting and source spans", async () => {
   for (
     const source of [

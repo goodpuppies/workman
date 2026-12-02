@@ -43,6 +43,10 @@ export const INTEGER_LITERAL_TYPES: readonly NumericType[] = [
  * (`realint`), so it never applies to a word.
  */
 export const NUMERIC_TYPES = INTEGER_LITERAL_TYPES;
+/** SML's wordint class: fixed-width integers and words, excluding both real types. */
+export const INTEGER_TYPES: readonly NumericType[] = INTEGER_LITERAL_TYPES.filter((type) =>
+  type.bits !== undefined
+);
 /**
  * The types an integer literal pattern may match: the integers and words. As in Standard ML, a
  * real constant is no pattern, since real equality is not structural; compare with `==`, or use

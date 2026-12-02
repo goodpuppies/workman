@@ -49,6 +49,7 @@ const memberCache = new Map<string, JsMemberType | undefined>();
 const namespaceCache = new Map<string, JsMemberType[]>();
 const refTypeCache = new Map<string, TypeExpr | undefined>();
 const refMemberPathCache = new Map<string, boolean>();
+const missingMemberCache = new Map<string, { receiver: string; member: string } | undefined>();
 const refMemberTypeTextCache = new Map<string, string | undefined>();
 const deepCallCache = new Map<string, DeepReflection | undefined>();
 
@@ -420,7 +421,9 @@ export function instantiateJsTypeRef(
       return `typeof ${hygienicArgExpr(instance.expr, index)}`;
     }
     if (
-      ["String", "Real64.Real", "Bool", "Void", "Js.Value", "Js.Object", "JsNever"].includes(arg.name)
+      ["String", "Real64.Real", "Bool", "Void", "Js.Value", "Js.Object", "JsNever"].includes(
+        arg.name,
+      )
     ) {
       return tsTypeFromTypeExpr(arg);
     }
@@ -564,9 +567,10 @@ export function jsRefMember(ref: JsTypeRef, path: string[]): JsMemberType | unde
       const type = typeExprFromTsType(checker, propertyType);
       if (!type) return undefined;
       const resultRef = returnTypeRef(`${key}:property`, ref.source, `typeof ${access}`);
-      const generic = type.kind === "TName" && type.name === nominalObjectTypeName(checker, propertyType)
-        ? nominalGenericConstructor(checker, propertyType)
-        : undefined;
+      const generic =
+        type.kind === "TName" && type.name === nominalObjectTypeName(checker, propertyType)
+          ? nominalGenericConstructor(checker, propertyType)
+          : undefined;
       return {
         name: path.at(-1)!,
         type,
@@ -610,6 +614,39 @@ export function jsRefHasMemberPath(ref: JsTypeRef, path: string[]): boolean {
   );
   refMemberPathCache.set(key, reflected);
   return reflected;
+}
+
+/** Only reject absent members on a known, closed receiver; opaque and indexed values stay dynamic. */
+export function jsRefMissingMember(
+  ref: JsTypeRef,
+  path: string[],
+): { receiver: string; member: string } | undefined {
+  const key = `${ref.key}:missing-member:${path.join(".")}`;
+  if (missingMemberCache.has(key)) return missingMemberCache.get(key);
+  const missing = reflectSource(key, ref.source, (checker, sourceFile) => {
+    const value = findVariable(sourceFile, ref.expr)?.initializer ??
+      findDeclaredValue(sourceFile, ref.expr);
+    if (!value) return undefined;
+    let type = checker.getTypeAtLocation(value);
+    for (const segment of path) {
+      if (type.flags & (TypeFlags.Any | TypeFlags.Unknown | TypeFlags.TypeParameter)) {
+        return undefined;
+      }
+      const receiver = checker.typeToString(type, undefined, TypeFormatFlags.NoTruncation);
+      if (receiver === "object" || receiver === "Object") return undefined;
+      const symbol = type.getProperty(segment);
+      if (!symbol) {
+        if (checker.getIndexTypeOfType(type, IndexKind.String)) return undefined;
+        return { receiver, member: segment };
+      }
+      const next = typeOfSymbol(checker, symbol);
+      if (!next) return undefined;
+      type = next;
+    }
+    return undefined;
+  });
+  missingMemberCache.set(key, missing);
+  return missing;
 }
 
 export function jsRefMemberTypeText(ref: JsTypeRef, path: string[]): string | undefined {
@@ -664,6 +701,7 @@ export function jsRefCallMember(
   path: string[],
   args: JsCallArgHint[],
 ): JsMemberType | undefined {
+  if (jsRefMissingMember(ref, path)) return undefined;
   return jsRefCallTarget(ref, path, args, path.at(-1) ?? "call");
 }
 

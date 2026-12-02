@@ -509,9 +509,9 @@ PipelineBlockSeqBody
   / result:PipelineExpression { return { items: [], result }; }
 PipelineInput = !(!":>") { return at({ kind: "Var", name: `$wm_pipe_${nextPipelineId++}` }, location()); }
 PipelineOperand = operand:PipelinePipe { return operand; }
-PipelineExpression = left:PipelineOperand rest:(_ op:("||" / "&&" / "==" / "!=" / "<=" / ">=" / "<" / ">" / "++" / "+" / "-" / "*" / "/" / "%") _ right:BinaryOperand { return { op, right }; })*
+PipelineExpression = left:PipelineOperand rest:(_ op:("||" / "&&" / "==" / "!=" / "<=" / ">=" / "<" / ">" / "++" / "+" / "-" / "*" / "/" / "%" / $("div" !IdentPart / "mod" !IdentPart)) _ right:BinaryOperand { return { op, right }; })*
   {
-    const levels = [["||"], ["&&"], ["==", "!="], ["<=", ">=", "<", ">"], ["++", "+", "-"], ["*", "/", "%"]];
+    const levels = [["||"], ["&&"], ["==", "!="], ["<=", ">=", "<", ">"], ["++", "+", "-"], ["*", "/", "%", "div", "mod"]];
     const fold = (level, head, items) => {
       if (level === levels.length) return head;
       const segments = [{ op: undefined, head, items: [] }];
@@ -520,7 +520,7 @@ PipelineExpression = left:PipelineOperand rest:(_ op:("||" / "&&" / "==" / "!=" 
         else segments.at(-1).items.push(item);
       }
       const folded = segments.map((segment) => ({ op: segment.op, value: fold(level + 1, segment.head, segment.items) }));
-      return folded.slice(1).reduce((left, r) => at({ kind: "Binary", op: r.op, left, right: r.value }, location()), folded[0].value);
+      return folded.slice(1).reduce((left, r) => atSpan({ kind: "Binary", op: r.op, left, right: r.value }, { ...left.node.span, end: r.value.node.span.end }), folded[0].value);
     };
     return fold(0, left, rest);
   }
@@ -561,9 +561,9 @@ Directive
 
 // One flat chain: operators get their precedence when the chain is folded, as Standard ML's infix
 // resolution does, so an operand doesn't descend a rule per precedence level.
-Binary = left:BinaryOperand rest:(_ op:("||" / "&&" / "==" / "!=" / "<=" / ">=" / "<" / ">" / "++" / "+" / "-" / "*" / "/" / "%") _ right:BinaryOperand { return { op, right }; })*
+Binary = left:BinaryOperand rest:(_ op:("||" / "&&" / "==" / "!=" / "<=" / ">=" / "<" / ">" / "++" / "+" / "-" / "*" / "/" / "%" / $("div" !IdentPart / "mod" !IdentPart)) _ right:BinaryOperand { return { op, right }; })*
   {
-    const levels = [["||"], ["&&"], ["==", "!="], ["<=", ">=", "<", ">"], ["++", "+", "-"], ["*", "/", "%"]];
+    const levels = [["||"], ["&&"], ["==", "!="], ["<=", ">=", "<", ">"], ["++", "+", "-"], ["*", "/", "%", "div", "mod"]];
     const fold = (level, head, items) => {
       if (level === levels.length) return head;
       const segments = [{ op: undefined, head, items: [] }];
@@ -572,7 +572,7 @@ Binary = left:BinaryOperand rest:(_ op:("||" / "&&" / "==" / "!=" / "<=" / ">=" 
         else segments.at(-1).items.push(item);
       }
       const folded = segments.map((segment) => ({ op: segment.op, value: fold(level + 1, segment.head, segment.items) }));
-      return folded.slice(1).reduce((left, r) => at({ kind: "Binary", op: r.op, left, right: r.value }, location()), folded[0].value);
+      return folded.slice(1).reduce((left, r) => atSpan({ kind: "Binary", op: r.op, left, right: r.value }, { ...left.node.span, end: r.value.node.span.end }), folded[0].value);
     };
     return fold(0, left, rest);
   }
@@ -620,7 +620,7 @@ ExplicitCall = _ "(" _ args:CallArgList? _ ")" !(_ "=>") { return { kind: "Call"
 CallArgList = first:CallArg rest:(_ "," _ arg:CallArg { return arg; })* _ ","? { return [first, ...rest]; }
 CallArg = ArgumentPlaceholder / Expr
 ArgumentPlaceholder = "_" !IdentPart !(!(_ ("," / ")"))) { return at({ kind: "ArgumentPlaceholder" }, location()); }
-SpaceCall = __ arg:SpaceArg { return { kind: "Call", args: [arg] }; }
+SpaceCall = __ !("div" !IdentPart / "mod" !IdentPart) arg:SpaceArg { return { kind: "Call", args: [arg] }; }
 SpaceArg = value:Primary { return value; }
 
 Primary

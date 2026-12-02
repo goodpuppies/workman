@@ -1073,7 +1073,7 @@ let bad = match(digit("0")) {
     assertEquals(origins.includes("next: Int32.Int"), false);
     assertEquals(error.diagnostic.primary.kind, "source");
     if (error.diagnostic.primary.kind === "source") {
-      assertEquals(error.diagnostic.primary.span.start, source.lastIndexOf("next"));
+      assertEquals(error.diagnostic.primary.span.start, source.indexOf("value * 10 + next"));
     }
   }
 });
@@ -1285,7 +1285,7 @@ Deno.test("reflected member argument errors identify the authored callee paramet
   try {
     for (const call of ["Buffer.alloc(size)", "Buffer :> .alloc(size)"]) {
       const source = `from js.module("node:buffer") import { Buffer };
-let size: Int64 = 10;
+let size: String = "ten";
 let bad = ${call};`;
       const error = await assertRejects(() => checkSource(source), FrontendDiagnosticError);
       assertEquals(error.diagnostic.code, "type.call-argument-mismatch");
@@ -1293,9 +1293,9 @@ let bad = ${call};`;
         Deno.env.set("COLUMNS", String(width));
         const rendered = formatDiagnostic(error.diagnostic, "buffer.wm", source);
         const origins = rendered.split("-- Origins")[1];
-        assertStringIncludes(origins, "Buffer.alloc parameter: Real64.Real");
-        assertStringIncludes(origins, "buffer.wm:3:11");
-        assertStringIncludes(origins, "expression: Int64.Int");
+        assertStringIncludes(origins, "size required by Buffer.alloc: Real64.Real");
+        assertStringIncludes(origins, `buffer.wm:3:${call.indexOf("size") + 11}`);
+        assertStringIncludes(origins, "expression: String");
         assertEquals(rendered.includes("__ffi_"), false);
         assertEquals(rendered.includes("callee signature"), false);
       }

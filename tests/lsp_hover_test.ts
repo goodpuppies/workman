@@ -170,6 +170,84 @@ Deno.test("lsp hover uses current compiler facts after a failed phrase", async (
   assertEquals(hover?.contents.value, "```wm\ngood: Int32.Int\n```");
 });
 
+Deno.test("recovered hover retains reflected numeric signatures after a later call fails", async () => {
+  const dir = await Deno.makeTempDir();
+  const main = `${dir}/main.wm`;
+  const source = `from js.global("Math") import { abs };
+from js.module("node:buffer") import { Buffer };
+let byte = (buffer, index:Int64) => {
+  buffer :> .readUInt8(index) :> Result.debug :> Int64.fromReal64 :> Result.debug
+};
+let paeth = (left, above, upperLeft) => {
+  let estimate = left + above - upperLeft;
+  let distance = abs(estimate - left) :> Result.getOr(0);
+  if (distance < 10) { left } else { above }
+};
+let main = () => {
+  let buffer = Buffer.from("pixels") :> Result.debug;
+  let left = byte(buffer, 0);
+  paeth(left, left, left)
+};`;
+  try {
+    await Deno.writeTextFile(main, source);
+    const hover = await hoverAt(pathToFileUri(main), positionOf(source, "paeth ="), new Map());
+    assertEquals(
+      hover?.contents.value,
+      "```wm\npaeth: (Real64.Real, Real64.Real, Real64.Real) -> Real64.Real!\n```",
+    );
+    // The failed caller has no certified type; it must not specialize the earlier helper.
+    const callHover = await hoverAt(
+      pathToFileUri(main),
+      positionOf(source, "paeth(left"),
+      new Map(),
+    );
+    assertEquals(callHover, null);
+    const diagnostics = (await validateUri(pathToFileUri(main), new Map())).flatMap((result) =>
+      result.diagnostics
+    );
+    assertEquals(
+      diagnostics.some((diagnostic) => diagnostic.code === "type.call-argument-mismatch"),
+      true,
+    );
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("an unrelated later error does not prevent reflection of a valid earlier helper", async () => {
+  const dir = await Deno.makeTempDir();
+  const main = `${dir}/main.wm`;
+  const source = `from js.global("Math") import { floor };
+let down = (value) => {
+  floor(value) :> Result.getOr(0) :> Int64.fromReal64 :> Result.debug
+};
+let blend = (value:Int64) => { down(Int64.div(value, 255)) };
+let unrelated = (value:Int64) => { value / 2 };
+let good = 1;`;
+  try {
+    await Deno.writeTextFile(main, source);
+    const hover = await hoverAt(pathToFileUri(main), positionOf(source, "down ="), new Map());
+    assertEquals(hover?.contents.value, "```wm\ndown: Real64.Real -> Int64.Int!\n```");
+    const parameter = await hoverAt(
+      pathToFileUri(main),
+      positionOf(source, "value) =>"),
+      new Map(),
+    );
+    assertEquals(parameter?.contents.value, "```wm\nvalue: Real64.Real\n```");
+    const later = await hoverAt(pathToFileUri(main), positionOf(source, "good ="), new Map());
+    assertEquals(later?.contents.value, "```wm\ngood: Int32.Int\n```");
+    const diagnostics = (await validateUri(pathToFileUri(main), new Map())).flatMap((result) =>
+      result.diagnostics
+    );
+    assertEquals(
+      diagnostics.some((diagnostic) => diagnostic.code === "type.mismatch"),
+      true,
+    );
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("lsp hover does not infer a fallback type for a failed phrase", async () => {
   const dir = await Deno.makeTempDir();
   const main = `${dir}/main.wm`;
@@ -501,9 +579,21 @@ Deno.test("annotated hover shows independently inferred types only when differen
       "id:",
       "id: Real64.Real -> Real64.Real\nunannotated: 'a -> 'a",
     ],
-    ["let id = (x: Real64.Real) => { x };", "id =", "id: Real64.Real -> Real64.Real\nunannotated: 'a -> 'a"],
-    ["let id = (x): Real64.Real => { x };", "id =", "id: Real64.Real -> Real64.Real\nunannotated: 'a -> 'a"],
-    ["let id = (x) => { x }: Real64.Real;", "id =", "id: Real64.Real -> Real64.Real\nunannotated: 'a -> 'a"],
+    [
+      "let id = (x: Real64.Real) => { x };",
+      "id =",
+      "id: Real64.Real -> Real64.Real\nunannotated: 'a -> 'a",
+    ],
+    [
+      "let id = (x): Real64.Real => { x };",
+      "id =",
+      "id: Real64.Real -> Real64.Real\nunannotated: 'a -> 'a",
+    ],
+    [
+      "let id = (x) => { x }: Real64.Real;",
+      "id =",
+      "id: Real64.Real -> Real64.Real\nunannotated: 'a -> 'a",
+    ],
     [
       "let id = ((x) => { x }): Real64.Real -> Real64.Real;",
       "id =",
@@ -512,7 +602,11 @@ Deno.test("annotated hover shows independently inferred types only when differen
     ["let id = (x: Real64.Real) => { x };", "x: Real64.Real", "x: Real64.Real\nunannotated: 'a"],
     ["let id = (x: Real64.Real) => { x };", "x }", "x: Real64.Real\nunannotated: 'a"],
     ["let value: Real64.Real = 1;", "value:", "value: Real64.Real\nunannotated: Int32.Int"],
-    ["let id: Real64.Real -> Real64.Real = (x) => { x + 1 };", "id:", "id: Real64.Real -> Real64.Real\nunannotated: Int32.Int -> Int32.Int"],
+    [
+      "let id: Real64.Real -> Real64.Real = (x) => { x + 1 };",
+      "id:",
+      "id: Real64.Real -> Real64.Real\nunannotated: Int32.Int -> Int32.Int",
+    ],
     [
       "let id: /* nested /* : */ : */ Real64.Real -> Real64.Real = (x) => { x };",
       "id:",
@@ -533,7 +627,10 @@ Deno.test("annotated hover follows references and preserves instantiated type", 
     positionOf(source, "id(1)"),
     new Map([[path, source]]),
   );
-  assertEquals(hover?.contents.value, "```wm\nid: Real64.Real -> Real64.Real\nunannotated: 'a -> 'a\n```");
+  assertEquals(
+    hover?.contents.value,
+    "```wm\nid: Real64.Real -> Real64.Real\nunannotated: 'a -> 'a\n```",
+  );
 });
 
 Deno.test("annotated hover follows imported declarations in unsaved sources", async () => {
@@ -544,7 +641,10 @@ Deno.test("annotated hover follows imported declarations in unsaved sources", as
     ["/test/identity.wm", "let id: Real64.Real -> Real64.Real = (x) => { x };"],
   ]);
   const hover = await hoverAt(pathToFileUri(path), positionOf(source, "id(1)"), overrides);
-  assertEquals(hover?.contents.value, "```wm\nid: Real64.Real -> Real64.Real\nunannotated: 'a -> 'a\n```");
+  assertEquals(
+    hover?.contents.value,
+    "```wm\nid: Real64.Real -> Real64.Real\nunannotated: 'a -> 'a\n```",
+  );
 });
 
 Deno.test("annotated hover shows generalized field requirements after annotation erasure", async () => {

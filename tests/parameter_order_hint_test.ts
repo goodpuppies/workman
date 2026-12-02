@@ -36,7 +36,7 @@ Deno.test("reversed fold callback hints use type evidence and render at narrow w
       const primary = error.diagnostic.primary;
       assertEquals(primary.kind, "source");
       if (primary.kind === "source") {
-        assertEquals(primary.span.start, source.indexOf(" > value") + " > ".length);
+        assertEquals(primary.span.start, source.indexOf("item.priority > value"));
       }
       for (const columns of [40, 120]) {
         Deno.env.set("COLUMNS", String(columns));
@@ -128,4 +128,54 @@ Deno.test("the suggested callback order typechecks without changing inference", 
     ranked + `let maximum = List.foldLeft(ranked, 0,
     (item, value) => { if (item.priority > value) { item.priority } else { value } });`,
   );
+});
+
+Deno.test("completed string accumulator callbacks suggest swapping their parameters", async () => {
+  const previousColumns = Deno.env.get("COLUMNS");
+  try {
+    for (
+      const [colors, call] of [
+        ["colors", 'List.foldLeft(colors, "", (acc, index) => { acc ++ colorOf(index) })'],
+        ["[1, 2]", '[1, 2] :> List.foldLeft("", (a, b) => { a ++ colorOf(b) })'],
+        ["colors", 'List.foldRight(colors, "", (acc, index) => { acc ++ colorOf(index) })'],
+      ]
+    ) {
+      const source = `let colorOf = (index:Int64) => { Int64.toString(index) };
+let render = (colors) => { ${call} };`;
+      const error = await assertRejects(() => checkSource(source), FrontendDiagnosticError);
+      assertEquals(
+        error.diagnostic.code,
+        call.includes(":>") ? "type.pipe-input-mismatch" : "type.call-argument-mismatch",
+      );
+      assertEquals(orderNotes(error).length, 1);
+      for (const width of [40, 120]) {
+        Deno.env.set("COLUMNS", String(width));
+        const rendered = formatDiagnostic(error.diagnostic, "palette.wm", source);
+        assertStringIncludes(rendered, "Possible parameter order issue:");
+        assertStringIncludes(
+          rendered,
+          `Did you mean (${colors === "[1, 2]" ? "b, a" : "index, acc"}) => ...?`,
+        );
+      }
+    }
+  } finally {
+    if (previousColumns === undefined) Deno.env.delete("COLUMNS");
+    else Deno.env.set("COLUMNS", previousColumns);
+  }
+});
+
+Deno.test("signature order hints require a compatible result and unambiguous reversed parameters", async () => {
+  for (
+    const body of [
+      "(a, b) => { Int64.toString(a) ++ b }", // Correct order; result is wrong for the seed below.
+      '(a, b) => { Int64.div(b, 2); a ++ ""; false }', // Swapping leaves the wrong result.
+      '(a, b) => { Int64.div(a, 2); Int64.div(b, 2); "" }', // Same roles: swapping cannot fix it.
+    ]
+  ) {
+    const source = `let render = (colors) => { List.foldLeft(colors, false, ${body}) };`;
+    const error = await assertRejects(() => checkSource(source), FrontendDiagnosticError);
+    assertEquals(orderNotes(error).length, 0);
+  }
+  await checkSource(`let colorOf = (index:Int64) => { Int64.toString(index) };
+let render = (colors) => { List.foldLeft(colors, "", (index, acc) => { acc ++ colorOf(index) }) };`);
 });

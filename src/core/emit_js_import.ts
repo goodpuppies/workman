@@ -923,13 +923,15 @@ function jsDirectFunctionWrapper(memberRef: string, spec: JsImportSpec): string 
   });
   const call = `__wm_js_fn(${args.join(", ")})`;
   const result = `__wm_js_to_workman(${call}, ${JSON.stringify(resultConverter)})`;
-  // As with __wm_js_apply, argument conversions precede the exception boundary.
+  const setupCode = setup.join("\n");
   const body = !spec.fallible
-    ? `return ${result};`
+    ? `${setupCode}\nreturn ${result};`
     : jsFallibleMode(spec.type) === "task"
-    ? `return __wm_js_task_from_thunk(() => ${call}, ${JSON.stringify(resultConverter)});`
-    : `try { return __wm_basis_Ok(${result}); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }`;
-  return `(${params.join(", ")}) => {\n${setup.join("\n")}\n${body}\n}`;
+    ? `return __wm_js_task_from_thunk(() => { ${setupCode}\nreturn ${call}; }, ${
+      JSON.stringify(resultConverter)
+    });`
+    : `try { ${setupCode}\nreturn __wm_basis_Ok(${result}); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }`;
+  return `(${params.join(", ")}) => {\n${body}\n}`;
 }
 
 function jsImportWrapper(memberRef: string, spec: JsImportSpec): string {
@@ -964,7 +966,7 @@ function jsImportWrapper(memberRef: string, spec: JsImportSpec): string {
   }, ${JSON.stringify(spec.fallible ? jsFallibleMode(spec.type) : false)})`;
 }
 
-type JsConverter = "id" | "option" | {
+type JsConverter = "id" | "option" | "number" | {
   kind: "task";
   item: JsConverter;
 } | {
@@ -977,41 +979,55 @@ type JsConverter = "id" | "option" | {
 } | {
   kind: "array";
   item: JsConverter;
+} | {
+  kind: "optional";
+  item: JsConverter;
+} | {
+  kind: "dict";
+  item: JsConverter;
 };
 
 function jsParamConverters(type: TypeExpr | undefined): JsConverter[] {
-  return type?.kind === "TFn" ? type.params.map(jsConverter) : [];
+  return type?.kind === "TFn" ? type.params.map((param) => jsConverter(param)) : [];
 }
 
 function jsResultConverter(type: TypeExpr | undefined, fallible: boolean): JsConverter {
   if (type?.kind !== "TFn") return "id";
   const resultType = fallible ? fallibleOkType(type.result) : type.result;
-  return resultType ? jsConverter(resultType) : "id";
+  return resultType ? jsConverter(resultType, false) : "id";
 }
 
 function jsValueConverter(type: TypeExpr | undefined, fallible = true): JsConverter {
   const valueType = type ? fallible ? fallibleOkType(type) : type : undefined;
-  return valueType ? jsConverter(valueType) : "id";
+  return valueType ? jsConverter(valueType, false) : "id";
 }
 
-function jsConverter(type: TypeExpr): JsConverter {
+function jsConverter(type: TypeExpr, outgoing = true): JsConverter {
+  if (type.kind === "TName" && type.name === "Real64.Real") return outgoing ? "number" : "id";
   // Reflection owns this marker. A manually declared Task already carries Result.
   if (type.kind === "TName" && type.name === "Task" && type.ffiPromise && type.args.length === 2) {
-    return { kind: "task", item: jsConverter(type.args[0]) };
+    return { kind: "task", item: jsConverter(type.args[0], outgoing) };
   }
-  if (type.kind === "TName" && type.name === "Option") return "option";
+  if (type.kind === "TName" && type.name === "Option") {
+    const item = type.args[0] ? jsConverter(type.args[0], outgoing) : "id";
+    return item === "id" ? "option" : { kind: "optional", item };
+  }
   if (type.kind === "TName" && type.name === "Js.Array" && type.args.length === 1) {
-    const item = jsConverter(type.args[0]);
+    const item = jsConverter(type.args[0], outgoing);
     return item === "id" ? "id" : { kind: "array", item };
   }
+  if (type.kind === "TName" && type.name === "Js.Dict" && type.args.length === 1) {
+    const item = jsConverter(type.args[0], outgoing);
+    return item === "id" ? "id" : { kind: "dict", item };
+  }
   if (type.kind === "TTuple") {
-    return { kind: "tuple", items: type.items.map(jsConverter) };
+    return { kind: "tuple", items: type.items.map((item) => jsConverter(item, outgoing)) };
   }
   if (type.kind === "TFn") {
     return {
       kind: "fn",
-      params: type.params.map(jsConverter),
-      result: jsConverter(type.result),
+      params: type.params.map((param) => jsConverter(param, !outgoing)),
+      result: jsConverter(type.result, outgoing),
     };
   }
   return "id";

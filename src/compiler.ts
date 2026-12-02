@@ -617,12 +617,17 @@ async function analyzeRecoveredSnapshot(
         if (imported) imports.set(edge.specifier, imported);
       }
       if (resolveFfi) {
-        // Resolve receiver member access as checking does; a module with errors keeps the
-        // prepared form, and recovery retains its independently valid declarations.
+        // Resolve receiver member access as checking does; recovery retains independently
+        // valid declarations using the latest completed reflection wave.
         const prepared = prepareFfiElaboration(node.module, { filePath: node.path });
-        const resolved = resolveFfiForRecovery(prepared, imports, inferOptions);
+        let progressed = prepared;
+        const resolved = resolveFfiForRecovery(prepared, imports, inferOptions, (elaboration) => {
+          progressed = elaboration;
+        });
         unresolved ||= resolved === undefined;
-        node.module = (resolved ?? prepared).module;
+        // A later type error must not discard already reflected signatures. Otherwise
+        // recovery can report speculative types from before the JS boundary was known.
+        node.module = (resolved ?? progressed).module;
       }
       const recovered = inferModuleRecovered(node.module, imports, inferOptions);
       node.module = recovered.module;
@@ -693,7 +698,10 @@ async function checkPreparedModuleWithoutImports(
       dynamicFallback: false,
     });
   } catch (error) {
-    throw new FrontendDiagnosticBundleError(error, delayedFfiDiagnostics(contextualResult));
+    throw new FrontendDiagnosticBundleError(
+      error,
+      error instanceof FrontendDiagnosticError ? [] : delayedFfiDiagnostics(contextualResult),
+    );
   }
   // Each wave can reveal receivers for the next (a value reached through a property of a
   // property); continue while the syntax changes, as the module-graph pipeline does.

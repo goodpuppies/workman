@@ -48,6 +48,8 @@ export type EvidenceOrigin = ConstraintOrigin & {
 
 export type TypeSource = {
   origin?: ConstraintOrigin;
+  /** The equality that introduced a deferred FFI constraint through an infix expression. */
+  infix?: { operator: string; origin: ConstraintOrigin };
   /** Authored application that produces this value, including its concrete components. */
   applicationOrigin?: ConstraintOrigin;
   definition?: ConstraintOrigin;
@@ -73,14 +75,30 @@ export type TypeSource = {
 const expressionSources = new WeakMap<Expr, TypeSource>();
 const schemeSources = new WeakMap<Scheme, TypeSource>();
 const ffiConstraintSources = new WeakMap<Ty, Map<Ty, TypeSource>>();
+const ffiInfixUses = new WeakMap<Ty, NonNullable<TypeSource["infix"]>[]>();
 
 /** The value expression that established a binding's type, including hidden projection receivers. */
 export function sourceForScheme(scheme: Scheme): TypeSource | undefined {
   return schemeSources.get(scheme);
 }
 
-export function sourceForFfiConstraint(placeholder: Ty, required: Ty): TypeSource | undefined {
-  return ffiConstraintSources.get(placeholder)?.get(required);
+export function sourceForFfiConstraint(
+  placeholder: Ty,
+  required: Ty,
+  occurrence?: AstNode,
+): TypeSource | undefined {
+  const source = ffiConstraintSources.get(placeholder)?.get(required);
+  if (source?.infix || !occurrence) return source;
+  // A shared operator variable can bind to the placeholder before a later call
+  // supplies its concrete type. Keep the outermost linked infix expression, rather
+  // than blaming the subexpression whose type reflection happened to discover last.
+  const infix = [...(ffiInfixUses.get(placeholder) ?? [])].reverse().filter((use) => {
+    const span = use.origin.span;
+    return span && span.start <= occurrence.span.start && span.end >= occurrence.span.end;
+  }).sort((a, b) =>
+    (b.origin.span!.end - b.origin.span!.start) - (a.origin.span!.end - a.origin.span!.start)
+  )[0];
+  return infix ? { ...source, infix } : source;
 }
 
 export function rememberSchemeSourceDocument(
@@ -137,6 +155,7 @@ function mapSourceOrigins(
   Object.assign(mapped, source, {
     document,
     origin: source.origin ? map(source.origin) : undefined,
+    infix: source.infix ? { ...source.infix, origin: map(source.infix.origin) } : undefined,
     applicationOrigin: source.applicationOrigin ? map(source.applicationOrigin) : undefined,
     definition: source.definition ? map(source.definition) : undefined,
     notes: source.notes?.map(map),
@@ -160,7 +179,7 @@ function mapSourceOrigins(
 
 export type ConstrainAtOptions = {
   sources?: { left?: TypeSource; right?: TypeSource };
-  primarySource?: "left" | "right";
+  primarySource?: "left" | "right" | "expression";
   context?: (path: DiffPath) => string | undefined;
   premise?: {
     code?: string;
@@ -182,6 +201,13 @@ export function constrainAt(
   reason?: EvidenceOrigin,
   options: ConstrainAtOptions = {},
 ) {
+  const infix = expr && "kind" in expr && expr.kind === "Binary" &&
+      options.premise?.rule === "InferBinary.OperatorOperands"
+    ? {
+      operator: expr.op,
+      origin: { message: `operator ${expr.op}`, node: expr.node, span: expr.node?.span },
+    }
+    : undefined;
   // The trace below is only ever read by a failure, so nothing is built for a constraint that holds.
   const bindings: ConstraintBinding[] = [];
   const provenanceBind = provenance && reason
@@ -193,16 +219,27 @@ export function constrainAt(
       right,
       (variable, target, path, targetSide) => {
         bindings.push({ variable, target, path });
+        const resolved = infix && prune(target);
+        if (infix && resolved?.tag === "ffi") {
+          const uses = ffiInfixUses.get(resolved) ?? [];
+          uses.push(infix);
+          ffiInfixUses.set(resolved, uses);
+        }
         provenanceBind?.(variable, target, path, targetSide);
       },
-      (placeholder, target, path, targetSide) => {
+      (placeholder, target, path, targetSide, unprunedTarget) => {
         const sources = ffiConstraintSources.get(placeholder) ?? new Map<Ty, TypeSource>();
         const source = options.sources?.[targetSide];
+        const origin = sourceAt(source, path) ?? reason;
+        const committed = provenance && commitmentOriginForType(unprunedTarget, provenance);
         sources.set(target, {
           ...sourceAtPath(source, path),
-          origin: sourceAt(source, path) ?? reason,
+          origin: committed && origin
+            ? { ...origin, derivedFrom: [...(origin.derivedFrom ?? []), committed] }
+            : origin ?? committed,
           type: target,
           provenance,
+          ...(infix ? { infix } : {}),
         });
         ffiConstraintSources.set(placeholder, sources);
       },
@@ -355,7 +392,8 @@ function constraintFailure(
     (useSourcePathOrigins ? sourceAt(options.sources?.left, error.path) : undefined);
   let rightOrigin = commitmentOriginWithDownstream(commitment, provenance) ??
     (useSourcePathOrigins ? sourceAt(options.sources?.right, error.path) : undefined);
-  let primaryOrigin = options.primarySource && !isInheritedCallsitePrimary(primary, reason)
+  let primaryOrigin = options.primarySource && options.primarySource !== "expression" &&
+      !isInheritedCallsitePrimary(primary, reason)
     ? primaryOriginForSource(options.sources?.[options.primarySource], error.path)
     : undefined;
   const payloadSource = [
@@ -824,6 +862,21 @@ export function rememberExpressionSource(
     provenance,
   };
   switch (expr.kind) {
+    case "Binary": {
+      // Arithmetic forwards its operands' type. Keep that evidence when a recursive
+      // call uses an intermediate expression to constrain the next invocation.
+      const forwardsOperandType = ["+", "-", "*", "/", "%", "div", "mod", "++"].includes(expr.op);
+      expressionSources.set(expr, {
+        ...base,
+        derivedFrom: forwardsOperandType
+          ? [expr.left, expr.right].flatMap((operand) => {
+            const source = expressionSources.get(operand);
+            return source ? [source] : [];
+          })
+          : undefined,
+      });
+      return;
+    }
     case "Block": {
       const result = expressionSources.get(expr.result);
       expressionSources.set(expr, {

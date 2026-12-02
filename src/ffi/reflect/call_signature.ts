@@ -45,11 +45,25 @@ export function functionTypeFromCall(
       invalidArguments = true;
     }
     if (args[index]?.kind === "function") {
-      return syntheticCallbackTypeFromArg(checker, arg, args[index]);
+      const callback = syntheticCallbackTypeFromArg(checker, arg, args[index]);
+      const declared = reflectedParamType &&
+        typeExprFromTsType(checker, reflectedParamType, "param");
+      if (
+        callback.kind === "TFn" && declared?.kind === "TFn" &&
+        declared.result.kind === "TName" && declared.result.name === "Real64.Real"
+      ) {
+        return { ...callback, result: declared.result };
+      }
+      return callback;
     }
     if (args[index]?.kind === "string") return name("String");
     if (args[index]?.kind === "number") return name("Real64.Real");
     if (args[index]?.kind === "ref") {
+      // A reference supplies its WM representation, not a narrower JS number contract.
+      // Keep number parameters broad so the boundary adapter can choose the conversion.
+      const declared = reflectedParamType &&
+        typeExprFromTsType(checker, reflectedParamType, "param");
+      if (declared?.kind === "TName" && declared.name === "Real64.Real") return declared;
       return args[index].type ??
         typeExprFromTsType(checker, checker.getTypeAtLocation(arg), "param") ??
         name("Js.Value");

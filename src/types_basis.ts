@@ -11,8 +11,8 @@ import {
   generalize,
   Int32Ty,
   named,
-  Real64Ty,
   operatorNumericConstraint,
+  Real64Ty,
   StringTy,
   tuple,
   type Ty,
@@ -24,8 +24,9 @@ import {
   VoidTy,
 } from "./types.ts";
 import {
-  type NumericType,
+  INTEGER_TYPES,
   NUMERIC_TYPES,
+  type NumericType,
   REAL_TYPES,
   registerNumericIdentity,
 } from "./numeric.ts";
@@ -115,7 +116,13 @@ export function basisOperatorEnv(): Env {
     switch (descriptor.kind) {
       // Both operands and the result share one numeric type: any for `+ - * %`, a real for `/`.
       case "number": {
-        const a = numericSchemeVar(descriptor.spelling === "/" ? REAL_TYPES : NUMERIC_TYPES);
+        const a = numericSchemeVar(
+          descriptor.spelling === "/"
+            ? REAL_TYPES
+            : descriptor.spelling === "div" || descriptor.spelling === "mod"
+            ? INTEGER_TYPES
+            : NUMERIC_TYPES,
+        );
         env.set(descriptor.spelling, operator([a.id], fn([tuple([a, a])], a)));
         break;
       }

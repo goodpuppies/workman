@@ -359,6 +359,8 @@ let binaryLevel: SurfaceToken -> Real64 = (operator: SurfaceToken) => {
     "-" => { 4 },
     "*" => { 5 },
     "/" => { 5 },
+    "div" => { 5 },
+    "mod" => { 5 },
     "%" => { 5 },
     _ => { 3 },
   }
@@ -378,34 +380,27 @@ let rec tighterBinaryItems = (level: Real64, items: List<BinaryItem>, reversed: 
   }
 };
 
-let rec lastBinaryEnd = (items: List<BinaryItem>, end: Real64) => {
-  match(items) {
-    [] => { end },
-    [item, ..rest] => { lastBinaryEnd(rest, item.operand.span.end) },
-  }
-};
-
-// Every node of one level's run gets the span of the whole run.
+// Each intermediate node covers its own operands, so diagnostics can explain a chain.
 let rec foldBinaryLevel = (level: Real64, head: BinaryOperand, items: List<BinaryItem>) => {
   match(items) {
     [] => { head },
     _ => {
       let (inside, after) = tighterBinaryItems(level, items, []);
       let left = foldBinaryLevel(level + 1, head, inside);
-      let span: Span = .{ start = head.span.start, end = lastBinaryEnd(items, head.span.end) };
-      foldBinaryRun(level, left, after, span)
+      foldBinaryRun(level, left, after)
     },
   }
 }
-and foldBinaryRun = (level: Real64, left: BinaryOperand, items: List<BinaryItem>, span: Span) => {
+and foldBinaryRun = (level: Real64, left: BinaryOperand, items: List<BinaryItem>) => {
   match(items) {
     [] => { left },
     [item, ..rest] => {
       let (inside, after) = tighterBinaryItems(level, rest, []);
       let right = foldBinaryLevel(level + 1, item.operand, inside);
+      let span: Span = .{ start = left.span.start, end = right.span.end };
       let node = BinaryExpressionNode(left.node, item.operator, right.node, span);
       let folded: BinaryOperand = .{ node = node, span = span };
-      foldBinaryRun(level, folded, after, span)
+      foldBinaryRun(level, folded, after)
     },
   }
 };

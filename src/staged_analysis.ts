@@ -425,22 +425,30 @@ export function moduleHasDelayedFfi(module: ModuleNode["module"]): boolean {
 /**
  * Resolve a prepared module's delayed FFI for recovered (editor/mapper) analysis, following the
  * staged pipeline: contextual callbacks, then resolution waves until the syntax is stable.
- * Returns undefined when staging fails, so recovery can still retain the valid declarations.
+ * Returns undefined when staging fails. Progress retains completed reflection waves so recovery
+ * can recheck valid declarations with their known signatures rather than the speculative inputs.
  */
 export function resolveFfiForRecovery(
   prepared: FfiElaboration,
   imports: Map<string, InferResult>,
   inferOptions: InferModuleOptions,
+  onProgress?: (elaboration: FfiElaboration) => void,
 ): FfiElaboration | undefined {
   if (!requiresFfiStaging(prepared)) return prepared;
+  let current = prepared;
+  let partial: InferResult | undefined;
+  const infer = (elaboration: FfiElaboration, defaults = false) => {
+    current = elaboration;
+    partial = inferModulePartial(elaboration.module, imports, {
+      ...inferOptions,
+      ...(defaults ? { defaultPrimitiveReceivers: true } : {}),
+    });
+    return assertNoPartialDiagnostics(partial);
+  };
   try {
-    const first = assertNoPartialDiagnostics(
-      inferModulePartial(prepared.module, imports, inferOptions),
-    );
+    const first = infer(prepared);
     const contextual = contextualizeDelayedCallbacks(prepared, first);
-    const contextualResult = assertNoPartialDiagnostics(
-      inferModulePartial(contextual.module, imports, inferOptions),
-    );
+    const contextualResult = infer(contextual);
     const foreignTypeRefs = new Map(
       [...contextual.foreignTypeRefs.values()].map((ref) => [ref.key, ref]),
     );
@@ -448,20 +456,39 @@ export function resolveFfiForRecovery(
       foreignTypeRefs,
       dynamicFallback: false,
     });
+    onProgress?.(resolved);
     while (true) {
       const before = JSON.stringify(resolved.module);
-      const wave = assertNoPartialDiagnostics(
-        inferModulePartial(resolved.module, imports, {
-          ...inferOptions,
-          defaultPrimitiveReceivers: true,
-        }),
-      );
+      const wave = infer(resolved, true);
       resolved = resolveDelayedFfiElaboration(resolved, wave, { foreignTypeRefs });
+      onProgress?.(resolved);
       if (!moduleHasDelayedFfi(resolved.module) || JSON.stringify(resolved.module) === before) {
         return resolved;
       }
     }
   } catch {
+    // An unrelated declaration error can stop inference before even the first reflection
+    // wave. Resolve the certified prefix independently, then reattach the untouched suffix
+    // for ordinary phrase recovery. Every retry strictly shortens the declaration list.
+    const prefix = partial?.elaboration.declarationPrefix;
+    if (
+      partial?.elaboration.failure === "declaration" && prefix !== undefined &&
+      prefix > 0 && prefix < current.module.decls.length
+    ) {
+      const tail = current.module.decls.slice(prefix);
+      const merge = (elaboration: FfiElaboration): FfiElaboration => ({
+        ...elaboration,
+        module: { ...current.module, decls: [...elaboration.module.decls, ...tail] },
+      });
+      const accepted = {
+        ...current,
+        module: { ...current.module, decls: current.module.decls.slice(0, prefix) },
+      };
+      const resolved = resolveFfiForRecovery(accepted, imports, inferOptions, (elaboration) => {
+        onProgress?.(merge(elaboration));
+      });
+      if (resolved) onProgress?.(merge(resolved));
+    }
     return undefined;
   }
 }

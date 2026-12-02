@@ -45,18 +45,18 @@ Deno.test("frontend-v2 grammar IR normalizes every current Peggy construct", () 
   assertEquals(inventory.expressionKinds, {
     action: 280,
     any: 4,
-    choice: 86,
+    choice: 89,
     class: 60,
     group: 34,
     labeled: 384,
-    literal: 416,
+    literal: 422,
     oneOrMore: 14,
     optional: 114,
-    ruleRef: 904,
+    ruleRef: 910,
     semanticAnd: 1,
-    sequence: 302,
-    simpleNot: 56,
-    text: 8,
+    sequence: 308,
+    simpleNot: 63,
+    text: 10,
     zeroOrMore: 63,
   });
 });
@@ -70,7 +70,7 @@ Deno.test("frontend-v2 grammar IR and action identities are deterministic", () =
 Deno.test("frontend-v2 grammar IR has a reproducible structural golden", async () => {
   assertEquals(
     await hashGrammarIr(grammar),
-    "f9460694e3e07dec5ab004446b7779718c0a0f54071c0f3ea9004b5c69137d39",
+    "7441a57a819664f408d84963565f0c2d5c7dfb9077d5f205d4f52d556acb04aa",
   );
 });
 

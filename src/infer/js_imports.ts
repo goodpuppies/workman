@@ -41,6 +41,7 @@ export function addJsImport(
           ...generalize(env, foreignType(type)),
           status: "value" as const,
           jsImport: true,
+          cImport: true,
         };
         rememberSchemeDeclarationSource(scheme, {
           message: `${spec.sourceName ?? spec.name} import type`,
@@ -111,6 +112,7 @@ export function addJsImport(
       status: "value" as const,
       jsImport: true,
       ...(isDeclaredUnsafeImportSpec(decl, spec) ? { declaredJsImport: true } : {}),
+      ...(decl.target.kind === "CHeader" || decl.target.kind === "CLib" ? { cImport: true } : {}),
     };
     rememberSchemeDeclarationSource(scheme, {
       message: `${spec.sourceName ?? name} import type`,

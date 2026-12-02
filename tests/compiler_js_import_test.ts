@@ -23,7 +23,7 @@ Deno.test("supports typed JS namespace imports", async () => {
   expectBinding(result.env, "main", { type: "Void -> Void!", vars: 0 });
 });
 
-Deno.test("unsafe primitive imports bypass the conversion runtime", async () => {
+Deno.test("unsafe numeric imports convert positional arguments before invoking JS", async () => {
   const js = await compile(`
     from js.global("Math") import unsafe { max: (Real64.Real, Real64.Real) -> Real64.Real };
     let answer = max(1, 2);
@@ -31,9 +31,10 @@ Deno.test("unsafe primitive imports bypass the conversion runtime", async () => 
 
   const binding = js.slice(js.indexOf("const max_"), js.indexOf("const answer_"));
   assertStringIncludes(binding, "__wm_d2");
-  assertStringIncludes(binding, "__wm_js_fn(__wm_js_arg_0, __wm_js_arg_1)");
+  assertStringIncludes(binding, '__wm_js_to_js(__wm_js_arg_0, "number")');
+  assertStringIncludes(binding, "__wm_js_fn(__wm_js_converted_0, __wm_js_converted_1)");
   assertEquals(/max_\d+__wm_d2\(1, 2\)/.test(js), true);
-  assertEquals(binding.includes("__wm_js_apply"), false);
+  assertEquals(binding.includes("__wm_basis_Err"), false);
 });
 
 Deno.test("safe imports cannot declare a manual type", async () => {
@@ -168,7 +169,10 @@ Deno.test("supports inferred JS named and namespace imports", async () => {
     let rooted = Math.sqrt(9);
   `);
 
-  expectBinding(result.env, "floor", { type: "Real64.Real -> Result<Real64.Real, Js.Error>!", vars: 0 });
+  expectBinding(result.env, "floor", {
+    type: "Real64.Real -> Result<Real64.Real, Js.Error>!",
+    vars: 0,
+  });
   expectBinding(result.env, "bigger", { type: "Result<Real64.Real, Js.Error>!", vars: 0 });
   expectBinding(result.env, "rounded", { type: "Result<Real64.Real, Js.Error>!", vars: 0 });
   expectBinding(result.env, "rooted", { type: "Result<Real64.Real, Js.Error>!", vars: 0 });

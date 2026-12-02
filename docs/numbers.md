@@ -45,6 +45,17 @@ let nonNegative = x => if (x < 0) { 0 } else { x };
 
 Write `(x: Real64)` or use `0.0` when the helper should operate on reals.
 
+An infix type conflict highlights the complete expression and shows both type origins. For
+example, `integer - real` requires compatible numeric types; the diagnostic does not designate
+either operand as wrong. This also applies when JavaScript reflection discovers one of the
+types later, such as a `Math.floor` result conflicting with an `Int64` operand.
+For directly checked infixes, the diagnostic's Operands section pairs each immediate operand
+with its type: for `offset + 12 + size`, it distinguishes the type of `offset + 12` from `size`.
+The Origins section then shows where those types came from.
+Restricted operators also show their accepted operand types. For example, two `Int64` operands
+agree with each other, but `/` requires `Real64.Real` or `Real32.Real`; use `Int64.div` for integer
+division or explicitly convert to a real for a fractional quotient.
+
 The selected type determines the allowed literal range:
 
 | Type          | Range                |
@@ -77,9 +88,13 @@ let byte = Word8.fromReal64(number);
 
 A `Real64` variable does not implicitly become a word at a later call. Conversions remain necessary
 for values such as real-valued byte lengths. TypeScript's `number` continues to reflect as `Real64`.
-At a JS import boundary an `Int32` can flow into a `number` parameter, since both use JavaScript
-numbers at runtime. This compatibility does not widen ordinary WM function arguments or narrow
-results returned by JS. `Int32` receivers expose JavaScript Number methods.
+At a JS import boundary every WM numeric type can flow into a `number` parameter. `Int64` and
+`Word64` are converted from bigint only when the number represents their value exactly, including
+exact powers of two above the safe-integer range. Precision loss returns a `Js.Error` through a safe
+call's `Result` or `Task`; unsafe imports throw. Conversion happens before invoking the JS function.
+This compatibility does not widen ordinary WM function arguments or narrow results returned by JS.
+An undecided JS numeric input defaults to `Real64`; annotate a helper's parameter as `Int64` to keep
+its arithmetic wide. `Int32` receivers expose JavaScript Number methods.
 
 ## Arithmetic operators
 
@@ -90,13 +105,22 @@ ML's Appendix E. Both operands and the result have one type:
 |---|---|
 | `+ - *`, `%`, `< <= > >=` | every numeric type: `Int32`, `Int64`, `Word8`–`Word64`, `Real32`, `Real64` |
 | `/` | `Real32`, `Real64` |
+| `div`, `mod` | `Int32`, `Int64`, `Word8`–`Word64` |
 | unary `-` | `Int32`, `Int64`, `Real32`, `Real64` |
 
 `Int32` and `Int64` arithmetic panics on overflow, word arithmetic wraps, and `Real32` rounds each
 result to single precision. `%` truncates toward zero for every type: the remainder takes the
 dividend's sign, so `-7 % 2` is `-1`. An integer `%` by zero panics. Integer division is never
-implicit: `Int32.div` and `Int32.mod` round toward negative infinity, as SML's `div` and `mod` do,
-and so do `Int64.div`/`Int64.mod` and the word types' `div`/`mod`.
+implicit: infix `div` and `mod` select the integer or word implementation from their operand type.
+They bind at the same precedence as `*`, `/` and `%`, associating left. Signed `div` rounds toward
+negative infinity; a nonzero `mod` result has the divisor's sign, so `-7 div 3` is `-3` and
+`-7 mod 3` is `2`. Zero divisors panic, and signed quotient overflow panics. The qualified
+`Int32.div`, `Int64.div` and word `div`/`mod` functions remain available.
+
+```wm
+let row = (index: Int64, stride: Int64) => { index div stride };
+let column = (index: Int64, stride: Int64) => { index mod stride };
+```
 
 ```wm
 let checksum = (a: Word8.Word, b: Word8.Word) => { a + b * 31 };

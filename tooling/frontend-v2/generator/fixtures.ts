@@ -11,6 +11,11 @@ export type FormatterFixture = Readonly<{
 }>;
 
 export const recognizerSmokeFixtures: readonly ParityFixture[] = Object.freeze([
+  { name: "integer word operators", source: "let value = 2 + 25 div 4 mod 3 * 2;" },
+  {
+    name: "word operator boundaries",
+    source: "let divisor = model(7); let value = Int64.div(divisor, 2) mod 3;",
+  },
   { name: "native WON record", source: 'let settings = WON{step = 1 title = "Counter"};' },
   {
     name: "native WON list and attached tags",
@@ -27,7 +32,8 @@ export const recognizerSmokeFixtures: readonly ParityFixture[] = Object.freeze([
   { name: "record", source: "record Pair<A, B> = { first: A, second: B };" },
   {
     name: "inline nominal records",
-    source: "let add = (r: AddI{a:Int32.Int, b:Int32.Int}): AddRes{result:Int32.Int} => {.{result=r.a+r.b}};",
+    source:
+      "let add = (r: AddI{a:Int32.Int, b:Int32.Int}): AddRes{result:Int32.Int} => {.{result=r.a+r.b}};",
   },
   {
     name: "nested and generic inline records",

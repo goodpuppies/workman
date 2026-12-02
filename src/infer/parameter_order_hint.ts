@@ -2,8 +2,108 @@ import { type Expr, pathOf } from "../ast.ts";
 import type { FrontendDiagnosticError } from "../diagnostic_model.ts";
 import { displayTypeVariables } from "../diagnostic_type_display.ts";
 import { numericType } from "../numeric.ts";
-import { prune, show, type Ty, type TypeEnv, typeInfoById } from "../types.ts";
+import { fresh, prune, show, type Ty, type TypeEnv, typeInfoById, unify } from "../types.ts";
 import type { InferContext } from "./context.ts";
+
+/** Probe compatibility on private copies; diagnostic suggestions never bind program types. */
+function hintTypeCopy(type: Ty, copies = new Map<Ty, Ty>()): Ty {
+  const resolved = prune(type);
+  if (
+    resolved.tag === "ffi" || resolved.tag === "named" && resolved.foreign ||
+    resolved.tag === "var" && (resolved.jsConstraint || resolved.gpuConstraint ||
+        resolved.equalityConstraint || resolved.projectionFields?.length)
+  ) {
+    throw new Error("unsupported callback hint type");
+  }
+  const previous = copies.get(resolved);
+  if (previous) return previous;
+  const copy = resolved.tag === "var" ? fresh() : { ...resolved } as Ty;
+  copies.set(resolved, copy);
+  if (resolved.tag === "var" && copy.tag === "var") copy.numeric = resolved.numeric;
+  if (resolved.tag === "fn" && copy.tag === "fn") {
+    copy.params = resolved.params.map((param) => hintTypeCopy(param, copies));
+    copy.result = hintTypeCopy(resolved.result, copies);
+  } else if (resolved.tag === "tuple" && copy.tag === "tuple") {
+    copy.items = resolved.items.map((item) => hintTypeCopy(item, copies));
+  } else if (resolved.tag === "named" && copy.tag === "named") {
+    copy.args = resolved.args.map((arg) => hintTypeCopy(arg, copies));
+  } else if (resolved.tag === "struct" && copy.tag === "struct") {
+    copy.fields = resolved.fields.map((field) => ({
+      ...field,
+      type: hintTypeCopy(field.type, copies),
+    }));
+  }
+  return copy;
+}
+
+/** A completely inferred callback can reveal a reversal only at the enclosing call constraint. */
+export function callbackSignatureOrderHint(
+  callback: Expr,
+  expected: Ty | undefined,
+  callee: Expr,
+  context: InferContext,
+): ((error: FrontendDiagnosticError) => void) | undefined {
+  if (
+    callback.kind !== "Lambda" || callback.params.length !== 2 || !expected ||
+    !callback.node || callback.params.some((param) => param.pattern.kind !== "PVar") ||
+    context.dialect.domain === "gpu" || callback.directives.some((item) => item.name === "gpu")
+  ) return;
+  const fn = prune(expected);
+  if (fn.tag !== "fn" || fn.params.length !== 1) return;
+  const domain = prune(fn.params[0]);
+  if (domain.tag !== "tuple" || domain.items.length !== 2) return;
+  let frozen: Ty;
+  try {
+    frozen = hintTypeCopy(fn);
+  } catch {
+    return;
+  }
+  const expectedRoles = displayTypeVariables(show(domain));
+  return (error) => {
+    const diagnostic = error.diagnostic;
+    const primary = diagnostic.primary;
+    const bounds = callback.node!.span;
+    if (
+      primary.kind !== "source" || primary.span.start < bounds.start ||
+      primary.span.end > bounds.end ||
+      !["type.call-argument-mismatch", "type.pipe-input-mismatch"].includes(diagnostic.code)
+    ) return;
+    const inferred = context.types.get(callback);
+    const actual = inferred && prune(inferred);
+    if (actual?.tag !== "fn" || actual.params.length !== 1) return;
+    const inputs = prune(actual.params[0]);
+    if (inputs.tag !== "tuple" || inputs.items.length !== 2) return;
+    const compatible = (swapped: boolean) => {
+      try {
+        const copy = hintTypeCopy(actual);
+        if (copy.tag !== "fn") return false;
+        const args = prune(copy.params[0]);
+        if (args.tag !== "tuple") return false;
+        if (swapped) args.items.reverse();
+        unify(hintTypeCopy(frozen), copy);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    if (compatible(false) || !compatible(true)) return;
+    const names = callback.params.map((param) =>
+      param.pattern.kind === "PVar" ? param.pattern.name : ""
+    );
+    const called = callee.kind === "Var" ? callee.sourceName ?? callee.name : "the callee";
+    const id = `callback-parameter-order-${bounds.start}`;
+    if (diagnostic.support.entries.some((entry) => entry.id === id)) return;
+    diagnostic.support.entries.push({
+      kind: "note",
+      id,
+      message:
+        `Possible parameter order issue: ${called} passes ${expectedRoles} to this callback. Did you mean (${
+          names[1]
+        }, ${names[0]}) => ...?`,
+      origin: primary,
+    });
+  };
+}
 
 type ParameterShape =
   | { kind: "record"; label: string; id: number; numericFields: Map<string, string> }
@@ -75,7 +175,7 @@ export function callbackParameterOrderHint(
     if (
       primary.kind !== "source" || frame.anchor.kind !== "source" ||
       frame.rule !== "InferBinary.OperatorOperands" || violation.kind !== "contradicted" ||
-      !/^operator (?:[<>]=?|[+*/%-])$/.test(frame.subject)
+      !/^operator (?:[<>]=?|[+*/%-]|div|mod)$/.test(frame.subject)
     ) return;
     // The failed equation must actually involve the record role, not an unrelated body error.
     if (
@@ -84,14 +184,15 @@ export function callbackParameterOrderHint(
         return shape?.kind === "named" && shape.typeId === record.id;
       })
     ) return;
+    const boundary = frame.anchor.span;
     const recordUse = [...context.types.keys()].find((expr) =>
       expr.kind === "Var" && expr.name === names[recordAt] &&
-      expr.node?.span.start === primary.span.start && expr.node.span.end === primary.span.end
+      expr.node !== undefined && expr.node.span.start >= boundary.start &&
+      expr.node.span.end <= boundary.end
     );
     if (!recordUse) return;
     const parameterType = context.facts.patternTypes.get(callback.params[numberAt].pattern);
     if (!parameterType) return;
-    const boundary = frame.anchor.span;
     const projection = context.facts.dottedProjections.slice(firstProjection).find((fact) => {
       const span = fact.expression.node?.span;
       const fieldType = record.numericFields.get(fact.field);
