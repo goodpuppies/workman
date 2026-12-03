@@ -1,6 +1,6 @@
 {
   "name": "@goodpuppies/workman",
-  "version": "0.9.4",
+  "version": "0.9.5",
   "private": true,
   "type": "module",
   "description": "Workman language tools and experimental TypeScript content mapper",

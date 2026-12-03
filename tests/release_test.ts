@@ -29,7 +29,7 @@ Deno.test("release staging separates portable npm code from exact-version platfo
     const bridge = await Deno.readTextFile(
       join(directory, "npm/workman/src/integrations/compile.mjs"),
     );
-    assert(bridge.includes("resolveBinary()"));
+    assert(bridge.includes("resolveCommand()"));
     assert(
       !bridge.includes("deno.json"),
       "release integration must not launch checkout TS sources",
@@ -62,6 +62,55 @@ Deno.test("release staging selects the Windows executable name and rejects unkno
     );
     assertEquals(manifest.cpu, ["arm64"]);
     assertEquals(manifest.libc, undefined);
+  } finally {
+    await Deno.remove(directory, { recursive: true });
+  }
+});
+
+Deno.test("release launcher falls back to Deno JSR on platforms without a prebuilt binary", async () => {
+  const directory = await Deno.makeTempDir({ prefix: "wm-release-resolve-test-" });
+  try {
+    await Deno.mkdir(join(directory, "binaries/linux-x64"), { recursive: true });
+    await Deno.writeTextFile(join(directory, "binaries/linux-x64/wm"), "test-binary");
+    await stageRelease(directory, ["linux-x64"], false);
+
+    const fakeBin = join(directory, "fake-bin");
+    await Deno.mkdir(fakeBin, { recursive: true });
+    const fakeDeno = join(fakeBin, "deno");
+    await Deno.writeTextFile(fakeDeno, "#!/bin/sh\n");
+
+    const { createRequire } = await import("node:module");
+    const req = createRequire(import.meta.url);
+    const { resolveCommand } = req(join(directory, "npm/workman/bin/resolve.cjs"));
+
+    const fallback = resolveCommand({
+      platform: "android",
+      arch: "arm64",
+      env: { PATH: fakeBin },
+    });
+    assertEquals(fallback, {
+      command: fakeDeno,
+      args: [
+        "run",
+        "-A",
+        "--no-config",
+        "--minimum-dependency-age=0",
+        `jsr:${config.name}@${config.version}`,
+      ],
+    });
+
+    await assertRejects(
+      () =>
+        Promise.resolve().then(() =>
+          resolveCommand({
+            platform: "android",
+            arch: "arm64",
+            env: { PATH: "" },
+          })
+        ),
+      Error,
+      "Workman has no prebuilt binary for android-arm64, and 'deno' was not found on PATH",
+    );
   } finally {
     await Deno.remove(directory, { recursive: true });
   }

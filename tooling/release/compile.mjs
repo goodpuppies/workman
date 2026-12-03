@@ -2,11 +2,15 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createRequire } from "node:module";
 const run = promisify(execFile);
-const { resolveBinary } = createRequire(import.meta.url)("../../bin/resolve.cjs");
+const { resolveCommand } = createRequire(import.meta.url)("../../bin/resolve.cjs");
 
 export async function compileWorkman(path, options = {}) {
   try {
-    const { stdout } = await run(options.compilerPath ?? resolveBinary(), [
+    const invocation = options.compilerPath
+      ? { command: options.compilerPath, args: [] }
+      : resolveCommand();
+    const { stdout } = await run(invocation.command, [
+      ...invocation.args,
       "compile-library-json",
       path,
     ], {

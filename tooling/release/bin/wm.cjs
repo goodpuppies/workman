@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 const { spawn } = require("node:child_process");
 try {
-  const binary = require("./resolve.cjs").resolveBinary();
-  const child = spawn(binary, process.argv.slice(2), { stdio: "inherit" });
+  const { command, args } = require("./resolve.cjs").resolveCommand();
+  const child = spawn(command, [...args, ...process.argv.slice(2)], { stdio: "inherit" });
   for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => child.kill(signal));
   child.on("error", (error) => {
     console.error(error.message);
