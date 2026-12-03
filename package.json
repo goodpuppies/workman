@@ -1,6 +1,6 @@
 {
   "name": "@goodpuppies/workman",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "private": true,
   "type": "module",
   "description": "Workman language tools and experimental TypeScript content mapper",
@@ -40,7 +40,7 @@
   "dependencies": {
     "esbuild": "0.25.12",
     "peggy": "^5.0.6",
-    "tsrs": "7.1.0-beta.tsrs5"
+    "tsrs": "7.1.0-beta.tsrs9"
   },
   "devDependencies": {
     "@goodpuppies/workman": "file:.",

@@ -1,7 +1,20 @@
 import { Worker } from "node:worker_threads";
-import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join } from "node:path";
+import process from "node:process";
 import { API, type APIOptions } from "tsrs/sync";
+import packageJson from "../../../package.json" with { type: "json" };
 import { runtime } from "../../io.ts";
 
 const MSG_REQUEST = 1;
@@ -569,6 +582,129 @@ function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
   return true;
 }
 
+const DEFAULT_TSRS_RELEASE_BASE_URL =
+  "https://github.com/goodpuppies/workman/releases/download";
+const ANDROID_ARM64_ARCHIVE = "tsrs-android-arm64.tar.gz";
+
+function isAndroidArm64(): boolean {
+  if (typeof Deno !== "undefined") {
+    return Deno.build.os === "android" && Deno.build.arch === "aarch64";
+  }
+  return process.platform === "android" && process.arch === "arm64";
+}
+
+function defaultAndroidCacheDir(): string {
+  const xdg = runtime.env("XDG_CACHE_HOME");
+  const base = xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".cache");
+  return join(base, "workman", "tsrs");
+}
+
+function downloadFileSync(url: string, destination: string): void {
+  const result = spawnSync("curl", ["-fsSL", url, "-o", destination], { encoding: "utf8" });
+  if (result.error) {
+    throw new Error(
+      `Failed to run curl to download ${url}: ${result.error.message}. ` +
+        `Install curl or set TSRS_BINARY=/path/to/tsrs.`,
+    );
+  }
+  if (result.status !== 0) {
+    const detail = result.stderr?.trim() || `exit code ${result.status}`;
+    throw new Error(
+      `Failed to download ${url} (${detail}). ` +
+        `You can also download it manually and set TSRS_BINARY=/path/to/tsrs.`,
+    );
+  }
+}
+
+export interface EnsureAndroidTsrsOptions {
+  version?: string;
+  cacheDir?: string;
+  releaseBaseUrl?: string;
+  quiet?: boolean;
+}
+
+/**
+ * Ensures a cached Android ARM64 `tsrs` binary (static `plain-ptrs` musl build) is available.
+ * Downloads `tsrs-android-arm64.tar.gz` and verifies it against `SHA256SUMS` from the
+ * `tsrs-<version>` GitHub Release on first use.
+ */
+export function ensureAndroidTsrsBinary(options: EnsureAndroidTsrsOptions = {}): string {
+  const rawVersion = options.version ?? packageJson.dependencies.tsrs;
+  const version = rawVersion.replace(/^[~^]/, "");
+  const cacheDir = options.cacheDir ?? defaultAndroidCacheDir();
+  const versionDir = join(cacheDir, version);
+  const cachedBinary = join(versionDir, "tsrs");
+  if (existsSync(cachedBinary)) return cachedBinary;
+
+  const baseUrl = (
+    options.releaseBaseUrl ??
+    runtime.env("WM_TSRS_RELEASE_BASE_URL")?.trim() ??
+    DEFAULT_TSRS_RELEASE_BASE_URL
+  ).replace(/\/+$/, "");
+  const releasePrefix = `${baseUrl}/tsrs-${version}`;
+  const archiveUrl = `${releasePrefix}/${ANDROID_ARM64_ARCHIVE}`;
+  const sumsUrl = `${releasePrefix}/SHA256SUMS`;
+
+  mkdirSync(versionDir, { recursive: true });
+  const stageDir = mkdtempSync(join(versionDir, ".download-"));
+  try {
+    if (!options.quiet) {
+      console.error(`workman: downloading tsrs ${version} for android-arm64...`);
+    }
+    const archivePath = join(stageDir, ANDROID_ARM64_ARCHIVE);
+    const sumsPath = join(stageDir, "SHA256SUMS");
+    downloadFileSync(sumsUrl, sumsPath);
+    downloadFileSync(archiveUrl, archivePath);
+
+    const sumsText = readFileSync(sumsPath, "utf8");
+    let expectedHash: string | undefined;
+    for (const line of sumsText.split(/\r?\n/)) {
+      const match = /^([0-9a-fA-F]{64})\s+\*?(.+)$/.exec(line.trim());
+      if (match && match[2].trim() === ANDROID_ARM64_ARCHIVE) {
+        expectedHash = match[1].toLowerCase();
+        break;
+      }
+    }
+    if (!expectedHash) {
+      throw new Error(`SHA256SUMS at ${sumsUrl} does not contain ${ANDROID_ARM64_ARCHIVE}`);
+    }
+    const actualHash = createHash("sha256").update(readFileSync(archivePath)).digest("hex");
+    if (actualHash !== expectedHash) {
+      throw new Error(
+        `Checksum mismatch for ${archiveUrl}: expected ${expectedHash}, got ${actualHash}`,
+      );
+    }
+
+    const extractDir = join(stageDir, "extract");
+    mkdirSync(extractDir, { recursive: true });
+    const untar = spawnSync("tar", ["-xzf", archivePath, "-C", extractDir], { encoding: "utf8" });
+    if (untar.error || untar.status !== 0) {
+      const detail = untar.error?.message ?? untar.stderr?.trim() ?? `exit code ${untar.status}`;
+      throw new Error(`Failed to extract ${ANDROID_ARM64_ARCHIVE}: ${detail}`);
+    }
+
+    const extractedBinary = join(extractDir, "tsrs");
+    if (!existsSync(extractedBinary)) {
+      throw new Error(`Archive ${archiveUrl} did not contain a tsrs binary`);
+    }
+    chmodSync(extractedBinary, 0o755);
+    renameSync(extractedBinary, cachedBinary);
+    for (const extra of ["LICENSE", "NOTICE"]) {
+      const extraSrc = join(extractDir, extra);
+      if (existsSync(extraSrc)) {
+        try {
+          renameSync(extraSrc, join(versionDir, extra));
+        } catch {
+          // Best-effort; another process may have raced to move it.
+        }
+      }
+    }
+    return cachedBinary;
+  } finally {
+    rmSync(stageDir, { recursive: true, force: true });
+  }
+}
+
 export function resolveTsrsBinaryPath(): string | undefined {
   const envPath = runtime.env("WM_TSRS_PATH")?.trim() || runtime.env("TSRS_BINARY")?.trim();
   if (envPath && existsSync(envPath)) return envPath;
@@ -578,6 +714,9 @@ export function resolveTsrsBinaryPath(): string | undefined {
     const exeName = Deno.build.os === "windows" ? "tsrs.exe" : "tsrs";
     const sibling = join(dirname(Deno.execPath()), exeName);
     if (existsSync(sibling)) return sibling;
+  }
+  if (isAndroidArm64()) {
+    return ensureAndroidTsrsBinary();
   }
   return undefined;
 }

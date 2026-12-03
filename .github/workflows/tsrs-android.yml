@@ -1,0 +1,126 @@
+name: Build tsrs for Android ARM64
+
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      tsrs_version:
+        description: tsrs version to build (defaults to package.json dependencies.tsrs)
+        type: string
+        default: ""
+      force:
+        description: Rebuild and replace the release asset even if it already exists
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: package.json
+          sparse-checkout-cone-mode: false
+
+      - name: Resolve tsrs version and check existing release
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.tsrs_version }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          version="$INPUT_VERSION"
+          if [ -z "$version" ]; then
+            version="$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).dependencies.tsrs')"
+          fi
+          version="${version#^}"
+          version="${version#~}"
+          if ! [[ "$version" =~ ^[0-9A-Za-z._-]+$ ]]; then
+            echo "::error::Invalid tsrs version: $version"
+            exit 1
+          fi
+          tag="tsrs-${version}"
+          echo "tsrs_version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+          if [ "$FORCE" != "true" ] && gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx 'tsrs-android-arm64.tar.gz'; then
+            echo "Release $tag already has tsrs-android-arm64.tar.gz; skipping build."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout oxc-project/tsrs
+        if: steps.meta.outputs.skip != 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: oxc-project/tsrs
+          ref: v${{ steps.meta.outputs.tsrs_version }}
+          path: tsrs-src
+          fetch-depth: 1
+
+      - name: Install cargo-zigbuild
+        if: steps.meta.outputs.skip != 'true'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild@0.24.0
+          fallback: none
+
+      - name: Setup Zig
+        if: steps.meta.outputs.skip != 'true'
+        uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.13.0
+
+      - name: Build static plain-ptrs aarch64-unknown-linux-musl binary
+        if: steps.meta.outputs.skip != 'true'
+        working-directory: tsrs-src
+        run: |
+          toolchain="$(sed -n 's/^channel *= *"\([^"]*\)"/\1/p' rust-toolchain.toml)"
+          if [ -n "$toolchain" ]; then
+            rustup toolchain install "$toolchain" --profile minimal --target aarch64-unknown-linux-musl
+          else
+            rustup target add aarch64-unknown-linux-musl
+          fi
+          cargo zigbuild --release --locked -p tsrs_cli --features tsrs_core/plain-ptrs --target aarch64-unknown-linux-musl
+
+          bin="target/aarch64-unknown-linux-musl/release/tsrs"
+          file "$bin" | tee /dev/stderr | grep -q "statically linked"
+          "$bin" --version
+          if strings "$bin" | grep -q "the arena address range"; then
+            echo "::error::tsrs was built with compressed_ptrs instead of plain-ptrs"
+            exit 1
+          fi
+
+      - name: Package release asset
+        if: steps.meta.outputs.skip != 'true'
+        run: |
+          mkdir -p out/stage out/dist
+          cp tsrs-src/target/aarch64-unknown-linux-musl/release/tsrs out/stage/tsrs
+          cp tsrs-src/LICENSE out/stage/LICENSE
+          if [ -f tsrs-src/NOTICE ]; then cp tsrs-src/NOTICE out/stage/NOTICE; fi
+          chmod 0755 out/stage/tsrs
+          tar -czf out/dist/tsrs-android-arm64.tar.gz -C out/stage .
+          (cd out/dist && sha256sum tsrs-android-arm64.tar.gz > SHA256SUMS)
+          cat out/dist/SHA256SUMS
+
+      - name: Publish GitHub Release asset
+        if: steps.meta.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.tsrs_version }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/dist/tsrs-android-arm64.tar.gz out/dist/SHA256SUMS --clobber
+          else
+            gh release create "$TAG" out/dist/tsrs-android-arm64.tar.gz out/dist/SHA256SUMS \
+              --latest=false \
+              --title "tsrs ${VERSION} (android-arm64)" \
+              --notes "Static \`aarch64-unknown-linux-musl\` build of \`oxc-project/tsrs\` \`v${VERSION}\` with \`tsrs_core/plain-ptrs\` and embedded TypeScript standard libraries, for Android/Termux 39-bit virtual address space kernels."
+          fi

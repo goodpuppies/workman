@@ -2,7 +2,7 @@
   "nodeModulesDir": "manual",
   "minimumDependencyAge": 0,
   "name": "@goodpuppies/workman",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "license": "MIT",
   "exports": {
     ".": "./src/cli.ts"
