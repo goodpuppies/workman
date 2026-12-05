@@ -102,7 +102,7 @@ async function loadStandardLibraryUncached(): Promise<InitialImport[]> {
  * adapters and the host helper modules (`host/js/`, BD17) are never opened implicitly. The rule is
  * SubsetML's `WmModuleScope.isAutoOpened` (src/module_scope.wm).
  */
-function isAutoOpened(
+export function isAutoOpened(
   path: string,
   sources: Readonly<Record<string, string>> = librarySources,
 ): boolean {
@@ -340,7 +340,7 @@ async function analyzeLibraryModules(
  * Module graph of the library alone, in import order. Each call builds fresh nodes. Imports may
  * name library modules outside `modules`, analyzed earlier.
  */
-function libraryGraph(modules: readonly StandardModule[]): ModuleGraph {
+export function libraryGraph(modules: readonly StandardModule[]): ModuleGraph {
   const ids = new Map(modules.map((module) => [module.path, moduleId(module.path)]));
   return {
     entry: ids.get(modules.at(-1)?.path ?? "") ?? moduleId("std/monad.wm"),

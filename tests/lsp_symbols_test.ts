@@ -7,7 +7,9 @@ import {
   referencesAt,
   typeDefinitionAt,
 } from "../src/lsp/symbols.ts";
-import { pathToFileUri } from "../src/lsp/uri.ts";
+import { fileUriToPath, pathToFileUri } from "../src/lsp/uri.ts";
+import { materializeLibraryDocument } from "../src/lsp/library_documents.ts";
+import { librarySources } from "../src/generated/assets.ts";
 
 Deno.test("lsp definition resolves a lexically scoped local binding", async () => {
   const dir = await Deno.makeTempDir();
@@ -46,6 +48,65 @@ Deno.test("lsp definition follows named import aliases into unsaved modules", as
 
   assertEquals(result?.uri, pathToFileUri(lib));
   assertEquals(result?.range, { start: { line: 0, character: 4 }, end: { line: 0, character: 9 } });
+});
+
+Deno.test("lsp definition reaches Basis members of auto-opened library structures", async () => {
+  const dir = await Deno.makeTempDir();
+  const path = `${dir}/main.wm`;
+  const source = 'let words = String.tokens("a b", (c) => c == \' \');\n' +
+    "let kept = List.filterMap([1], (x) => Some(x));";
+  await Deno.writeTextFile(path, source);
+  const uri = pathToFileUri(path);
+
+  for (const [needle, name] of [["tokens(", "tokens"], ["filterMap(", "filterMap"]]) {
+    const definition = await definitionAt(uri, positionOf(source, needle), new Map());
+    if (!definition) throw new Error(`no definition for ${name}`);
+    const target = await Deno.readTextFile(fileUriToPath(definition.uri));
+    const line = target.split("\n")[definition.range.start.line];
+    assertEquals(
+      line.slice(definition.range.start.character, definition.range.end.character),
+      name,
+    );
+  }
+  const structure = await definitionAt(uri, positionOf(source, "String."), new Map());
+  assertEquals(structure?.uri.endsWith("/std/string.wm"), true);
+});
+
+Deno.test("lsp library import aliases navigate and rename as their own structure", async () => {
+  const dir = await Deno.makeTempDir();
+  const path = `${dir}/main.wm`;
+  const source = 'from "basis/list.wm" import * as Lists;\n' +
+    "let flipped = Lists.reverse([1]);";
+  await Deno.writeTextFile(path, source);
+  const uri = pathToFileUri(path);
+
+  const definition = await definitionAt(uri, positionOf(source, "Lists.reverse"), new Map());
+  assertEquals(definition?.uri.endsWith("/subml-basis/subset_list.wm"), true);
+
+  const renamed = await renameAt(uri, positionOf(source, "Lists.reverse"), "L", new Map());
+  assertEquals(
+    renamed?.changes[uri].map(({ range }) =>
+      source.split("\n")[range.start.line].slice(range.start.character, range.end.character)
+    ),
+    ["Lists", "Lists"],
+  );
+});
+
+Deno.test("library documents without a matching checkout are cached as one read-only tree", async () => {
+  const cache = await Deno.makeTempDir();
+  const list = await materializeLibraryDocument("std/list.wm", null, cache);
+  const again = await materializeLibraryDocument("std/list.wm", `${cache}/missing.wm`, cache);
+  const basis = await materializeLibraryDocument("subml-basis/subset_list.wm", null, cache);
+
+  assertEquals(list, again);
+  assertEquals(list.startsWith(`${cache}/library/`) && list.endsWith("/std/list.wm"), true);
+  // One tree, so a cached module's relative imports find their siblings.
+  assertEquals(basis, list.replace(/std\/list\.wm$/, "subml-basis/subset_list.wm"));
+  for (const [path, source] of Object.entries(librarySources)) {
+    const target = `${list.slice(0, -"std/list.wm".length)}${path}`;
+    assertEquals(await Deno.readTextFile(target), source);
+  }
+  if (Deno.build.os !== "windows") assertEquals((await Deno.stat(list)).mode! & 0o222, 0);
 });
 
 Deno.test("lsp definition resolves namespace members and namespace modules", async () => {
@@ -292,6 +353,21 @@ Deno.test("lsp rename edits one compiler-selected local binding group", async ()
       { text: "value", newText: "answer" },
     ],
   );
+});
+
+Deno.test("lsp rename accepts a cursor just past the identifier", async () => {
+  const dir = await Deno.makeTempDir();
+  const path = `${dir}/main.wm`;
+  const source = "let value = 1; let result = value;";
+  await Deno.writeTextFile(path, source);
+  const uri = pathToFileUri(path);
+  const end = { line: 0, character: source.indexOf("value;") + "value".length };
+
+  const prepared = await prepareRenameAt(uri, end, new Map());
+  const renamed = await renameAt(uri, end, "answer", new Map());
+
+  assertEquals(prepared?.placeholder, "value");
+  assertEquals(renamed?.changes[uri].length, 2);
 });
 
 Deno.test("lsp rename distinguishes a local named-import alias from its target", async () => {

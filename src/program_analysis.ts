@@ -256,7 +256,7 @@ export function buildPartialProjectSnapshot(
 }
 
 /** Retain library definition sites without expanding the user project's interface set. */
-function libraryValueDefinitions(
+export function libraryValueDefinitions(
   graph: ModuleGraph,
   bindings: ModuleMap<BindingFacts>,
 ): ReadonlyMap<ValueId, SemanticSourceLocation> {

@@ -2,6 +2,7 @@ import { analyzeFile, analyzeRecoveredFile } from "../compiler.ts";
 import type { CompilerFrontendOptions } from "../compiler_frontend.ts";
 import { runtime } from "../io.ts";
 import type { ModuleInterface, ProjectSnapshot } from "../module_interface.ts";
+import { librarySource } from "./library_documents.ts";
 import type { SemanticService } from "./semantic_service.ts";
 import { canonicalFilePath, fileUriToPath } from "./uri.ts";
 
@@ -54,6 +55,8 @@ export async function semanticSourceForPath(
   for (const [candidate, source] of sourceOverrides) {
     if (canonicalFilePath(candidate) === canonical) return source;
   }
+  const library = librarySource(path);
+  if (library !== undefined) return library;
   try {
     return await runtime.readTextFile(path);
   } catch {

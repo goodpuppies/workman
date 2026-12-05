@@ -4317,7 +4317,9 @@ function semanticOccurrences(
       expression.name,
       expression.node,
       fact.origin.valueId,
-      fact.origin.structureId,
+      // A qualifier bound in scope (`Lists` of `import * as Lists`) is the binding pass's
+      // occurrence. The origin names it as a basis structure by spelling alone.
+      bindings.structureReferences.has(expression) ? undefined : fact.origin.structureId,
       source,
       semanticOccurrenceType(typeArena, fact.instantiated ?? result.types.get(expression)),
       !nominalFacts.constructorReferences.has(expression),
@@ -4332,7 +4334,7 @@ function semanticOccurrences(
       pattern.name,
       pattern.node,
       fact.origin.valueId,
-      fact.origin.structureId,
+      bindings.structureReferences.has(pattern) ? undefined : fact.origin.structureId,
       source,
       semanticOccurrenceType(
         typeArena,

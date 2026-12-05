@@ -9,6 +9,7 @@ import { workmanCache } from "../user_paths.ts";
 import {
   type ModuleInterface,
   type ModuleSemanticOccurrence,
+  type SemanticSourceLocation,
   semanticDefinitionsAt,
   semanticDefinitionsForTarget,
   semanticDocumentHighlightsAt,
@@ -16,7 +17,9 @@ import {
   semanticOccurrencesForTarget,
   semanticTypeDefinitionsAt,
 } from "../module_interface.ts";
+import { libraryDefinitionForTarget } from "../library_definitions.ts";
 import { lineColToOffset, lineStarts, type SourceSpan } from "../source.ts";
+import { isLibraryPath, libraryDocumentPath } from "./library_documents.ts";
 import { type LspRange, spanRange } from "./range.ts";
 import { semanticDocumentContext, semanticSourceForPath } from "./semantic_context.ts";
 import type { SemanticService } from "./semantic_service.ts";
@@ -47,8 +50,30 @@ export async function definitionAt(
     sourceOverrides,
   );
   if (jsDefinition) return jsDefinition;
-  const definition = semanticDefinitionsForTarget(project, occurrence.target)[0];
+  const definition = semanticDefinitionsForTarget(project, occurrence.target)[0] ??
+    libraryImportAliasDefinition(moduleInterface, occurrence) ??
+    await libraryDefinitionForTarget(occurrence.target);
   return definition ? await location(definition.path, definition.span, sourceOverrides) : null;
+}
+
+/**
+ * A namespace alias of a library import (`from "basis/list.wm" import * as Lists`): the library
+ * module has no interface in the project, so the alias's target is resolved from this module's own
+ * import. Alias ids are name-based, so another module's `Lists` may name a different module.
+ */
+function libraryImportAliasDefinition(
+  moduleInterface: ModuleInterface,
+  occurrence: ModuleSemanticOccurrence,
+): SemanticSourceLocation | undefined {
+  if (occurrence.target.kind !== "structure") return undefined;
+  const imported = moduleInterface.imports.find((item) =>
+    item.structureAlias?.id === occurrence.target.id && isLibraryPath(item.edge.path)
+  );
+  return imported && Object.freeze({
+    moduleId: imported.target,
+    path: imported.edge.path,
+    span: { line: 1, col: 0, start: 0, end: 0 },
+  });
 }
 
 async function jsDefinitionLocation(
@@ -199,7 +224,9 @@ async function location(
   sourceOverrides: Map<string, string>,
 ): Promise<LspLocation | null> {
   const source = await semanticSourceForPath(path, sourceOverrides);
-  return source === undefined ? null : { uri: pathToFileUri(path), range: spanRange(source, span) };
+  if (source === undefined) return null;
+  const documentPath = isLibraryPath(path) ? await libraryDocumentPath(path) : path;
+  return { uri: pathToFileUri(documentPath), range: spanRange(source, span) };
 }
 
 function spanWidth(span: SourceSpan): number {

@@ -71,6 +71,10 @@ async function renamePlanAt(
     position.character,
     lineStarts(context.source),
   );
-  const plan = semanticRenameAt(context.project, context.moduleInterface.moduleId, offset);
+  const { project, moduleInterface } = context;
+  // Editors commonly leave the cursor just past the identifier (`name|`); like
+  // go-to-definition, select the identifier that ends there.
+  const plan = semanticRenameAt(project, moduleInterface.moduleId, offset) ??
+    (offset > 0 ? semanticRenameAt(project, moduleInterface.moduleId, offset - 1) : undefined);
   return plan ? { context, plan } : null;
 }
