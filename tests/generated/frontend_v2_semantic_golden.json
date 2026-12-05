@@ -244,7 +244,7 @@
     "tooling/pakman/src/paths.wm": "ea236f30ae8cfff85ae46477e19a651aac03d717b818d729e4768af2a480f77b",
     "tooling/pakman/src/resolve.wm": "cee84046e3ef3d0baac7c50af6025e13bab299baabe7c4fa0d4a133dedd6b9c3",
     "tooling/pakman/src/semver.wm": "335f2474cfb06e6674de6e529fc8cba38d8be7354f4474b61e5f915b0a93692e",
-    "tooling/pakman/src/store.wm": "9a19d3ea05e5776971185531b0079bfdee320f529592852790c5f14b06e64967",
+    "tooling/pakman/src/store.wm": "7be6acf64b7233c90c0887f80be1d8018f96cc0301c3c717e0314d298e37eeb6",
     "tooling/pakman/src/won_file.wm": "26b09d3e9322ce84200386a1e9b673cb27e522db6d4448fd35fba8dcc978104e",
     "tooling/pakman/tests/apply.test.wm": "d4ec940e8e7434eed9f3fcda7c56fc1508cc9bb869c088665669df705de2ed1c",
     "tooling/pakman/tests/cli.test.wm": "6a35cfabf49e90f2c9e52cae40ac58285a55a1bf557706d36cfd98c0d3a5687e",

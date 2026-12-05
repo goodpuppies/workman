@@ -162,7 +162,13 @@ const __wm_c_struct_to_buffer = (name, value) => {
   return buffer;
 };
 const __wm_js_to_workman = (value, converter) => {
+  if (typeof converter === "object" && converter.kind === "dict") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, __wm_js_to_workman(item, converter.item)]));
+  }
   if (converter === "option") return __wm_js_option_wrap(value);
+  if (typeof converter === "object" && converter.kind === "optional") {
+    return __wm_js_option_wrap(value == null ? value : __wm_js_to_workman(value, converter.item));
+  }
   if (typeof converter === "object" && converter.kind === "task") {
     return Promise.resolve(value).then(
       (result) => __wm_basis_Ok(__wm_js_to_workman(result, converter.item)),
@@ -189,7 +195,23 @@ const __wm_js_to_workman = (value, converter) => {
   return globalThis.Array.isArray(value) ? __wm_js_array_mark(value) : value;
 };
 const __wm_js_to_js = (value, converter) => {
+  if (typeof converter === "object" && converter.kind === "dict") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, __wm_js_to_js(item, converter.item)]));
+  }
+  if (converter === "number") {
+    if (typeof value === "number") return value;
+    if (typeof value === "bigint") {
+      const number = Number(value);
+      if (Number.isFinite(number) && BigInt(number) === value) return number;
+      throw new RangeError("PrecisionLoss: integer cannot be represented exactly as a JavaScript number");
+    }
+    throw new TypeError("expected a numeric JavaScript argument");
+  }
   if (converter === "option") return __wm_js_option_unwrap(value);
+  if (typeof converter === "object" && converter.kind === "optional") {
+    const item = __wm_js_option_unwrap(value);
+    return item == null ? item : __wm_js_to_js(item, converter.item);
+  }
   if (typeof converter === "object" && converter.kind === "task") {
     return Promise.resolve(value).then((result) => {
       if (result?.ctor === -3) return __wm_js_to_js(result.a0, converter.item);
@@ -222,6 +244,7 @@ const __wm_js_to_js = (value, converter) => {
   return value;
 };
 const __wm_js_apply = (fn, arg, converters, resultConverter, fallible) => {
+  const invoke = () => {
   // Convert in place; the extra map allocated a second array on every call.
   const arity = converters.length;
   let args;
@@ -235,17 +258,19 @@ const __wm_js_apply = (fn, arg, converters, resultConverter, fallible) => {
       args[index] = __wm_js_to_js(args[index], converters[index] ?? "id");
     }
   }
+  return fn(...args);
+  };
   if (fallible === "task") {
-    return __wm_js_task_from_thunk(() => fn(...args), resultConverter);
+    return __wm_js_task_from_thunk(invoke, resultConverter);
   }
   if (fallible === "result") {
     try {
-      return __wm_basis_Ok(__wm_js_to_workman(fn(...args), resultConverter));
+      return __wm_basis_Ok(__wm_js_to_workman(invoke(), resultConverter));
     } catch (error) {
       return __wm_basis_Err(__wm_js_error(error));
     }
   }
-  return __wm_js_to_workman(fn(...args), resultConverter);
+  return __wm_js_to_workman(invoke(), resultConverter);
 };
 const __wm_js_task_from_thunk = (thunk, resultConverter) => {
   try {
@@ -423,6 +448,16 @@ const __wm_i64_neg = (a) => __wm_i64_check(-a);
 const __wm_i64_rem = ([a, b]) => b === 0n
   ? __wm_fail("Panic", "Int64 division by zero")
   : a % b;
+const __wm_i64_div = ([a, b]) => {
+  if (b === 0n) return __wm_fail("Panic", "Int64 division by zero");
+  const q = a / b, r = a % b;
+  return __wm_i64_check(r !== 0n && (r < 0n) !== (b < 0n) ? q - 1n : q);
+};
+const __wm_i64_mod = ([a, b]) => {
+  if (b === 0n) return __wm_fail("Panic", "Int64 division by zero");
+  const r = a % b;
+  return r !== 0n && (r < 0n) !== (b < 0n) ? r + b : r;
+};
 const __wm_w8_wrap = (value) => (value) & 255;
 const __wm_w8_add = ([a, b]) => __wm_w8_wrap(a + b);
 const __wm_w8_sub = ([a, b]) => __wm_w8_wrap(a - b);
@@ -430,6 +465,9 @@ const __wm_w8_mul = ([a, b]) => __wm_w8_wrap(a * b);
 const __wm_w8_rem = ([a, b]) => b === 0
   ? __wm_fail("Panic", "Word8 division by zero")
   : a % b;
+const __wm_w8_div = ([a, b]) => b === 0
+  ? __wm_fail("Panic", "Word8 division by zero") : Math.floor(a / b);
+const __wm_w8_mod = __wm_w8_rem;
 const __wm_w16_wrap = (value) => (value) & 65535;
 const __wm_w16_add = ([a, b]) => __wm_w16_wrap(a + b);
 const __wm_w16_sub = ([a, b]) => __wm_w16_wrap(a - b);
@@ -437,6 +475,9 @@ const __wm_w16_mul = ([a, b]) => __wm_w16_wrap(a * b);
 const __wm_w16_rem = ([a, b]) => b === 0
   ? __wm_fail("Panic", "Word16 division by zero")
   : a % b;
+const __wm_w16_div = ([a, b]) => b === 0
+  ? __wm_fail("Panic", "Word16 division by zero") : Math.floor(a / b);
+const __wm_w16_mod = __wm_w16_rem;
 const __wm_w32_wrap = (value) => (value) >>> 0;
 const __wm_w32_add = ([a, b]) => __wm_w32_wrap(a + b);
 const __wm_w32_sub = ([a, b]) => __wm_w32_wrap(a - b);
@@ -444,12 +485,18 @@ const __wm_w32_mul = ([a, b]) => Math.imul(a, b) >>> 0;
 const __wm_w32_rem = ([a, b]) => b === 0
   ? __wm_fail("Panic", "Word32 division by zero")
   : a % b;
+const __wm_w32_div = ([a, b]) => b === 0
+  ? __wm_fail("Panic", "Word32 division by zero") : Math.floor(a / b);
+const __wm_w32_mod = __wm_w32_rem;
 const __wm_w64_add = ([a, b]) => BigInt.asUintN(64, a + b);
 const __wm_w64_sub = ([a, b]) => BigInt.asUintN(64, a - b);
 const __wm_w64_mul = ([a, b]) => BigInt.asUintN(64, a * b);
 const __wm_w64_rem = ([a, b]) => b === 0n
   ? __wm_fail("Panic", "Word64 division by zero")
   : a % b;
+const __wm_w64_div = ([a, b]) => b === 0n
+  ? __wm_fail("Panic", "Word64 division by zero") : a / b;
+const __wm_w64_mod = __wm_w64_rem;
 const __wm_f32_add = ([a, b]) => Math.fround(a + b);
 const __wm_f32_sub = ([a, b]) => Math.fround(a - b);
 const __wm_f32_mul = ([a, b]) => Math.fround(a * b);
@@ -467,6 +514,8 @@ const __wm_basis_Int32 = {
     return (r !== 0 && (r < 0) !== (b < 0) ? r + b : r) | 0;
   },
 };
+const __wm_i32_div = __wm_basis_Int32.div;
+const __wm_i32_mod = __wm_basis_Int32.mod;
 const __wm_basis_Json = {
   assert: (value) => value == null
     ? __wm_basis_Err(__wm_js_error(new Error("Json.assert failed")))
@@ -524,6 +573,8 @@ const __wm_op_add = ([a, b]) => a + b;
 const __wm_op_sub = (x) => __wm_is_tuple(x) ? x[0] - x[1] : -x;
 const __wm_op_mul = ([a, b]) => a * b;
 const __wm_op_div = ([a, b]) => a / b;
+const __wm_op_int_div = ([a, b]) => typeof a === 'bigint' ? __wm_i64_div([a, b]) : __wm_i32_div([a, b]);
+const __wm_op_int_mod = ([a, b]) => typeof a === 'bigint' ? __wm_i64_mod([a, b]) : __wm_i32_mod([a, b]);
 const __wm_op_mod = ([a, b]) => a % b;
 const __wm_op_concat = ([a, b]) => a + b;
 const __wm_op_lt = ([a, b]) => a < b;
@@ -740,7 +791,7 @@ __wm_define_module(
   "__wm_module_0",
   [],
   async () => {
-const __ffi_fromCharCode_fromCharCode_1_0 = (__arg) => __wm_js_apply(__wm_js_member("String" + "." + "fromCharCode"), __arg, ["id"], "id", "result");
+const __ffi_fromCharCode_fromCharCode_1_0 = (__arg) => __wm_js_apply(__wm_js_member("String" + "." + "fromCharCode"), __arg, ["number"], "id", "result");
 const esc_2 = __wm_tuple_call_2(Result.getOr, __ffi_fromCharCode_fromCharCode_1_0(27), "");
 const csi_3 = (esc_2 + "[");
 const alternateScreen_4 = (csi_3 + "?1049h");
@@ -830,17 +881,20 @@ const CtrlC_ctor_18 = Object.freeze({ ctor: 18, name: "CtrlC" });
 const Unknown_ctor_19 = (__payload) => ({ ctor: 19, name: "Unknown", a0: __payload });
 const NumberPrefix_ctor_20 = (__payload) => ({ ctor: 20, name: "NumberPrefix", a0: __payload[0], a1: __payload[1] });
 const InvalidNumberPrefix_ctor_21 = Object.freeze({ ctor: 21, name: "InvalidNumberPrefix" });
-const __ffi_fromCharCode_fromCharCode_1_36 = (__arg) => __wm_js_apply(__wm_js_member("String" + "." + "fromCharCode"), __arg, ["id"], "id", "result");
+const __ffi_fromCharCode_fromCharCode_1_36 = (__arg) => __wm_js_apply(__wm_js_member("String" + "." + "fromCharCode"), __arg, ["number"], "id", "result");
 const __ffi___receiver_primitive_string_slice____slice_0_38__wm_d2 = (__wm_js_arg_0, __wm_js_arg_1) => {
-const __wm_js_fn = __wm_js_receiver_member(["slice"]);
-try { return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_arg_1), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
+try { const __wm_js_fn = __wm_js_receiver_member(["slice"]);
+const __wm_js_converted_1 = __wm_js_to_js(__wm_js_arg_1, "number");
+return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_converted_1), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
 };
-const __ffi___receiver_primitive_string_slice____slice_0_38 = (__arg) => __wm_js_apply(__wm_js_receiver_member(["slice"]), __arg, ["id","id"], "id", "result");
+const __ffi___receiver_primitive_string_slice____slice_0_38 = (__arg) => __wm_js_apply(__wm_js_receiver_member(["slice"]), __arg, ["id","number"], "id", "result");
 const __ffi___receiver_primitive_string_slice_0_1__slice_0_39__wm_d3 = (__wm_js_arg_0, __wm_js_arg_1, __wm_js_arg_2) => {
-const __wm_js_fn = __wm_js_receiver_member(["slice"]);
-try { return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_arg_1, __wm_js_arg_2), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
+try { const __wm_js_fn = __wm_js_receiver_member(["slice"]);
+const __wm_js_converted_1 = __wm_js_to_js(__wm_js_arg_1, "number");
+const __wm_js_converted_2 = __wm_js_to_js(__wm_js_arg_2, "number");
+return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_converted_1, __wm_js_converted_2), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
 };
-const __ffi___receiver_primitive_string_slice_0_1__slice_0_39 = (__arg) => __wm_js_apply(__wm_js_receiver_member(["slice"]), __arg, ["id","id","id"], "id", "result");
+const __ffi___receiver_primitive_string_slice_0_1__slice_0_39 = (__arg) => __wm_js_apply(__wm_js_receiver_member(["slice"]), __arg, ["id","number","number"], "id", "result");
 const controlC_40 = __wm_tuple_call_2(Result.getOr, __ffi_fromCharCode_fromCharCode_1_36(3), "");
 const carriageReturn_41 = __wm_tuple_call_2(Result.getOr, __ffi_fromCharCode_fromCharCode_1_36(13), "");
 const backspace_42 = __wm_tuple_call_2(Result.getOr, __ffi_fromCharCode_fromCharCode_1_36(127), "");
@@ -1697,8 +1751,8 @@ __wm_define_module(
   "__wm_module_3",
   [],
   async () => {
-const floor_230 = (__arg) => __wm_js_apply(__wm_js_member("Math" + "." + "floor"), __arg, ["id"], "id", "result");
-const __ffi_floor_floor_0_231 = (__arg) => __wm_js_apply(__wm_js_member("Math" + "." + "floor"), __arg, ["id"], "id", "result");
+const floor_230 = (__arg) => __wm_js_apply(__wm_js_member("Math" + "." + "floor"), __arg, ["number"], "id", "result");
+const __ffi_floor_floor_0_231 = (__arg) => __wm_js_apply(__wm_js_member("Math" + "." + "floor"), __arg, ["number"], "id", "result");
 const Size_232 = (__record_args) => ({ width: __record_args[0], height: __record_args[1], cellWidth: __record_args[2], cellHeight: __record_args[3] });
 const Rect_233 = (__record_args) => ({ x: __record_args[0], y: __record_args[1], width: __record_args[2], height: __record_args[3] });
 const clamp_237__wm_d3 = (minimum_234, maximum_235, value_236) => {
@@ -1849,34 +1903,38 @@ const Theme_4 = __wm_module_4;
 const Style_291 = (__record_args) => ({ foreground: __record_args[0], background: __record_args[1], bold: __record_args[2], dim: __record_args[3], reverse: __record_args[4] });
 const BoxEdges_292 = (__record_args) => ({ topLeft: __record_args[0], topRight: __record_args[1], bottomLeft: __record_args[2], bottomRight: __record_args[3] });
 const __ffi___receiver_primitive_string_split___n___split_0_293__wm_d2 = (__wm_js_arg_0, __wm_js_arg_1) => {
-const __wm_js_fn = __wm_js_receiver_member(["split"]);
-try { return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_arg_1), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
+try { const __wm_js_fn = __wm_js_receiver_member(["split"]);
+return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_arg_1), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
 };
 const __ffi___receiver_primitive_string_split___n___split_0_293 = (__arg) => __wm_js_apply(__wm_js_receiver_member(["split"]), __arg, ["id","id"], "id", "result");
 const __ffi___receiver_primitive_string_repeat____repeat_0_294__wm_d2 = (__wm_js_arg_0, __wm_js_arg_1) => {
-const __wm_js_fn = __wm_js_receiver_member(["repeat"]);
-try { return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_arg_1), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
+try { const __wm_js_fn = __wm_js_receiver_member(["repeat"]);
+const __wm_js_converted_1 = __wm_js_to_js(__wm_js_arg_1, "number");
+return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_converted_1), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
 };
-const __ffi___receiver_primitive_string_repeat____repeat_0_294 = (__arg) => __wm_js_apply(__wm_js_receiver_member(["repeat"]), __arg, ["id","id"], "id", "result");
+const __ffi___receiver_primitive_string_repeat____repeat_0_294 = (__arg) => __wm_js_apply(__wm_js_receiver_member(["repeat"]), __arg, ["id","number"], "id", "result");
 const __ffi___receiver_primitive_string_replaceAll______replaceAll_0_295__wm_d3 = (__wm_js_arg_0, __wm_js_arg_1, __wm_js_arg_2) => {
-const __wm_js_fn = __wm_js_receiver_member(["replaceAll"]);
-try { return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_arg_1, __wm_js_arg_2), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
+try { const __wm_js_fn = __wm_js_receiver_member(["replaceAll"]);
+return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_arg_1, __wm_js_arg_2), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
 };
 const __ffi___receiver_primitive_string_replaceAll______replaceAll_0_295 = (__arg) => __wm_js_apply(__wm_js_receiver_member(["replaceAll"]), __arg, ["id","id","id"], "id", "result");
 const __ffi___receiver_primitive_string_slice_0____slice_0_296__wm_d3 = (__wm_js_arg_0, __wm_js_arg_1, __wm_js_arg_2) => {
-const __wm_js_fn = __wm_js_receiver_member(["slice"]);
-try { return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_arg_1, __wm_js_arg_2), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
+try { const __wm_js_fn = __wm_js_receiver_member(["slice"]);
+const __wm_js_converted_1 = __wm_js_to_js(__wm_js_arg_1, "number");
+const __wm_js_converted_2 = __wm_js_to_js(__wm_js_arg_2, "number");
+return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_converted_1, __wm_js_converted_2), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
 };
-const __ffi___receiver_primitive_string_slice_0____slice_0_296 = (__arg) => __wm_js_apply(__wm_js_receiver_member(["slice"]), __arg, ["id","id","id"], "id", "result");
+const __ffi___receiver_primitive_string_slice_0____slice_0_296 = (__arg) => __wm_js_apply(__wm_js_receiver_member(["slice"]), __arg, ["id","number","number"], "id", "result");
 const __ffi___receiver_primitive_string_length_length_0_297 = (__arg) => __wm_js_apply(__wm_js_receiver_member(["length"]), __arg, ["id"], "id", "result");
 const __ffi___receiver_primitive_string_slice____slice_0_298__wm_d2 = (__wm_js_arg_0, __wm_js_arg_1) => {
-const __wm_js_fn = __wm_js_receiver_member(["slice"]);
-try { return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_arg_1), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
+try { const __wm_js_fn = __wm_js_receiver_member(["slice"]);
+const __wm_js_converted_1 = __wm_js_to_js(__wm_js_arg_1, "number");
+return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_converted_1), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
 };
-const __ffi___receiver_primitive_string_slice____slice_0_298 = (__arg) => __wm_js_apply(__wm_js_receiver_member(["slice"]), __arg, ["id","id"], "id", "result");
+const __ffi___receiver_primitive_string_slice____slice_0_298 = (__arg) => __wm_js_apply(__wm_js_receiver_member(["slice"]), __arg, ["id","number"], "id", "result");
 const __ffi___receiver_primitive_string_split______split_0_299__wm_d2 = (__wm_js_arg_0, __wm_js_arg_1) => {
-const __wm_js_fn = __wm_js_receiver_member(["split"]);
-try { return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_arg_1), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
+try { const __wm_js_fn = __wm_js_receiver_member(["split"]);
+return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_arg_1), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
 };
 const __ffi___receiver_primitive_string_split______split_0_299 = (__arg) => __wm_js_apply(__wm_js_receiver_member(["split"]), __arg, ["id","id"], "id", "result");
 const plain_300 = __wm_tuple_call_5(Style_291, { ctor: -2, name: "Some", a0: Theme_4.light4 }, { ctor: -2, name: "Some", a0: Theme_4.libadwaitaDark }, false, false, false);
@@ -2268,35 +2326,35 @@ const Event_6 = __wm_module_1;
 const Geometry_7 = __wm_module_3;
 const stdin_410 = __wm_js_member("process" + "." + "stdin");
 const stdout_411 = __wm_js_member("process" + "." + "stdout");
-const exit_412 = (() => { const __wm_js_direct_0 = __wm_js_member("process" + "." + "exit"); return (__arg) => __wm_js_direct_0(__arg); })();
+const exit_412 = (__arg) => __wm_js_apply(__wm_js_member("process" + "." + "exit"), __arg, ["number"], "id", false);
 const __ffi_Reflect_get_get_0_413__wm_d2 = (__wm_js_arg_0, __wm_js_arg_1) => {
 const __wm_js_fn = __wm_js_member("Reflect" + "." + "get");
 return __wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_arg_1), "option");
 };
 const __ffi_Reflect_get_get_0_413 = (__arg) => __wm_js_apply(__wm_js_member("Reflect" + "." + "get"), __arg, ["id","id"], "option", false);
 const Frame_415 = (__record_args) => ({ output: __record_args[0], memory: __record_args[1] });
-const __wm_js_module_1 = await import("node:events");
+const __wm_js_module_0 = await import("node:events");
 const __ffi_onceEvent_once_2_416__wm_d2 = (__wm_js_arg_0, __wm_js_arg_1) => {
-const __wm_js_fn = __wm_js_member_obj(__wm_js_module_1, "once");
-return __wm_js_task_from_thunk(() => __wm_js_fn(__wm_js_arg_0, __wm_js_arg_1), "id");
+return __wm_js_task_from_thunk(() => { const __wm_js_fn = __wm_js_member_obj(__wm_js_module_0, "once");
+return __wm_js_fn(__wm_js_arg_0, __wm_js_arg_1); }, "id");
 };
-const __ffi_onceEvent_once_2_416 = (__arg) => __wm_js_apply(__wm_js_member_obj(__wm_js_module_1, "once"), __arg, ["id","id"], "id", "task");
+const __ffi_onceEvent_once_2_416 = (__arg) => __wm_js_apply(__wm_js_member_obj(__wm_js_module_0, "once"), __arg, ["id","id"], "id", "task");
 const __ffi_toString_String_1_418 = (__arg) => __wm_js_apply(__wm_js_member("String"), __arg, ["id"], "id", "result");
 const __ffi___receiver_module_type_node_tty_WriteStream_write____write_0_420__wm_d2 = (__wm_js_arg_0, __wm_js_arg_1) => {
-const __wm_js_fn = __wm_js_receiver_member(["write"]);
-try { return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_arg_1), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
+try { const __wm_js_fn = __wm_js_receiver_member(["write"]);
+return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_arg_1), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
 };
 const __ffi___receiver_module_type_node_tty_WriteStream_write____write_0_420 = (__arg) => __wm_js_apply(__wm_js_receiver_member(["write"]), __arg, ["id","id"], "id", "result");
 const __ffi___receiver_module_type_node_tty_ReadStream_setRawMode____setRawMode_0_421__wm_d2 = (__wm_js_arg_0, __wm_js_arg_1) => {
-const __wm_js_fn = __wm_js_receiver_member(["setRawMode"]);
-try { return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_arg_1), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
+try { const __wm_js_fn = __wm_js_receiver_member(["setRawMode"]);
+return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_arg_1), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
 };
 const __ffi___receiver_module_type_node_tty_ReadStream_setRawMode____setRawMode_0_421 = (__arg) => __wm_js_apply(__wm_js_receiver_member(["setRawMode"]), __arg, ["id","id"], "id", "result");
 const __ffi___receiver_module_type_node_tty_ReadStream_pause___pause_0_422 = (__arg) => __wm_js_apply(__wm_js_receiver_member(["pause"]), __arg, ["id"], "id", "result");
 const __ffi___receiver_module_type_node_tty_ReadStream_once__data__fn_1__once_0_423__wm_d3 = (__wm_js_arg_0, __wm_js_arg_1, __wm_js_arg_2) => {
-const __wm_js_fn = __wm_js_receiver_member(["once"]);
+try { const __wm_js_fn = __wm_js_receiver_member(["once"]);
 const __wm_js_converted_2 = __wm_js_to_js(__wm_js_arg_2, {"kind":"fn","params":["id"],"result":"id"});
-try { return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_arg_1, __wm_js_converted_2), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
+return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_arg_1, __wm_js_converted_2), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
 };
 const __ffi___receiver_module_type_node_tty_ReadStream_once__data__fn_1__once_0_423 = (__arg) => __wm_js_apply(__wm_js_receiver_member(["once"]), __arg, ["id","id",{"kind":"fn","params":["id"],"result":"id"}], "id", "result");
 const __ffi___receiver_module_type_node_tty_ReadStream_resume___resume_0_424 = (__arg) => __wm_js_apply(__wm_js_receiver_member(["resume"]), __arg, ["id"], "id", "result");
@@ -2776,18 +2834,19 @@ const Draw_10 = __wm_module_5;
 const Event_11 = __wm_module_1;
 const Geometry_12 = __wm_module_3;
 const Runtime_13 = __wm_module_6;
-const __wm_js_module_2 = await import("#problems-client");
-const nextSnapshot_574 = (__arg) => __wm_js_apply(__wm_js_member_obj(__wm_js_module_2, "nextSnapshotData"), __arg, ["id"], "id", "task");
-const __ffi_nextSnapshot_nextSnapshotData_0_575 = (__arg) => __wm_js_apply(__wm_js_member_obj(__wm_js_module_2, "nextSnapshotData"), __arg, ["id"], "id", "task");
+const __wm_js_module_1 = await import("#problems-client");
+const nextSnapshot_574 = (__arg) => __wm_js_apply(__wm_js_member_obj(__wm_js_module_1, "nextSnapshotData"), __arg, ["number"], "id", "task");
+const __ffi_nextSnapshot_nextSnapshotData_0_575 = (__arg) => __wm_js_apply(__wm_js_member_obj(__wm_js_module_1, "nextSnapshotData"), __arg, ["number"], "id", "task");
 const Problem_576 = (__record_args) => ({ path: __record_args[0], line: __record_args[1], column: __record_args[2], severity: __record_args[3], code: __record_args[4], message: __record_args[5] });
 const Head_577 = (__record_args) => ({ kind: __record_args[0], path: __record_args[1], moduleCount: __record_args[2], recovered: __record_args[3] });
 const Snapshot_578 = (__record_args) => ({ revision: __record_args[0], head: __record_args[1], problems: __record_args[2] });
 const Model_579 = (__record_args) => ({ problems: __record_args[0], selected: __record_args[1], top: __record_args[2], expanded: __record_args[3], listRows: __record_args[4], errors: __record_args[5], warnings: __record_args[6], infos: __record_args[7], hints: __record_args[8], revision: __record_args[9], head: __record_args[10] });
 const __ffi___receiver_primitive_string_repeat____repeat_0_580__wm_d2 = (__wm_js_arg_0, __wm_js_arg_1) => {
-const __wm_js_fn = __wm_js_receiver_member(["repeat"]);
-try { return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_arg_1), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
+try { const __wm_js_fn = __wm_js_receiver_member(["repeat"]);
+const __wm_js_converted_1 = __wm_js_to_js(__wm_js_arg_1, "number");
+return __wm_basis_Ok(__wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_converted_1), "id")); } catch (error) { return __wm_basis_Err(__wm_js_error(error)); }
 };
-const __ffi___receiver_primitive_string_repeat____repeat_0_580 = (__arg) => __wm_js_apply(__wm_js_receiver_member(["repeat"]), __arg, ["id","id"], "id", "result");
+const __ffi___receiver_primitive_string_repeat____repeat_0_580 = (__arg) => __wm_js_apply(__wm_js_receiver_member(["repeat"]), __arg, ["id","number"], "id", "result");
 const headerRows_581 = 3;
 const severityEnabled_584__wm_d2 = (severity_582, model_583) => {
 if (__wm_eq(severity_582, 1)) {
@@ -3224,14 +3283,14 @@ __wm_define_module(
   "__wm_lib_host_js_debug",
   [],
   async () => {
-const __wm_js_module_3 = await import(__wm_library_js_0);
+const __wm_js_module_2 = await import(__wm_library_js_0);
 const describe_690__wm_d2 = (__wm_js_arg_0, __wm_js_arg_1) => {
-const __wm_js_fn = __wm_js_member_obj(__wm_js_module_3, "describe");
+const __wm_js_fn = __wm_js_member_obj(__wm_js_module_2, "describe");
 const __wm_js_converted_1 = __wm_js_to_js(__wm_js_arg_1, {"kind":"fn","params":["id"],"result":"id"});
 return __wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_converted_1), "id");
 };
-const describe_690 = (__arg) => __wm_js_apply(__wm_js_member_obj(__wm_js_module_3, "describe"), __arg, ["id",{"kind":"fn","params":["id"],"result":"id"}], "id", false);
-const fail_691 = (() => { const __wm_js_direct_4 = __wm_js_member_obj(__wm_js_module_3, "fail"); return (__arg) => __wm_js_direct_4(__arg); })();
+const describe_690 = (__arg) => __wm_js_apply(__wm_js_member_obj(__wm_js_module_2, "describe"), __arg, ["id",{"kind":"fn","params":["id"],"result":"id"}], "id", false);
+const fail_691 = (() => { const __wm_js_direct_3 = __wm_js_member_obj(__wm_js_module_2, "fail"); return (__arg) => __wm_js_direct_3(__arg); })();
 const errorMessage_693 = (__arg) => {
 if (true) {
 const error_692 = __arg;
@@ -4357,17 +4416,23 @@ __wm_define_module(
   "__wm_lib_subml_basis_subset_text_host",
   [],
   async () => {
-const charCodeAt_1434__wm_native = __wm_js_member("String.prototype.charCodeAt" + "." + "call");
-const charCodeAt_1434__wm_d2 = (() => { const __wm_js_fn = charCodeAt_1434__wm_native; return (__wm_js_arg_0, __wm_js_arg_1) => __wm_js_fn(__wm_js_arg_0, __wm_js_arg_1); })();
-const charCodeAt_1434 = (() => { const __wm_js_direct_5 = charCodeAt_1434__wm_native; return (__arg) => __wm_js_direct_5(...__arg); })();
-const unitCode_1435__wm_native = __wm_js_member("String.prototype.charCodeAt" + "." + "call");
-const unitCode_1435__wm_d2 = (() => { const __wm_js_fn = unitCode_1435__wm_native; return (__wm_js_arg_0, __wm_js_arg_1) => __wm_js_fn(__wm_js_arg_0, __wm_js_arg_1); })();
-const unitCode_1435 = (() => { const __wm_js_direct_6 = unitCode_1435__wm_native; return (__arg) => __wm_js_direct_6(...__arg); })();
-const codeUnit_1436 = (() => { const __wm_js_direct_7 = __wm_js_member("String" + "." + "fromCharCode"); return (__arg) => __wm_js_direct_7(__arg); })();
-const codeString_1437 = (() => { const __wm_js_direct_8 = __wm_js_member("String" + "." + "fromCharCode"); return (__arg) => __wm_js_direct_8(__arg); })();
+const charCodeAt_1434__wm_d2 = (__wm_js_arg_0, __wm_js_arg_1) => {
+const __wm_js_fn = __wm_js_member("String.prototype.charCodeAt" + "." + "call");
+const __wm_js_converted_1 = __wm_js_to_js(__wm_js_arg_1, "number");
+return __wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_converted_1), "id");
+};
+const charCodeAt_1434 = (__arg) => __wm_js_apply(__wm_js_member("String.prototype.charCodeAt" + "." + "call"), __arg, ["id","number"], "id", false);
+const unitCode_1435__wm_d2 = (__wm_js_arg_0, __wm_js_arg_1) => {
+const __wm_js_fn = __wm_js_member("String.prototype.charCodeAt" + "." + "call");
+const __wm_js_converted_1 = __wm_js_to_js(__wm_js_arg_1, "number");
+return __wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_converted_1), "id");
+};
+const unitCode_1435 = (__arg) => __wm_js_apply(__wm_js_member("String.prototype.charCodeAt" + "." + "call"), __arg, ["id","number"], "id", false);
+const codeUnit_1436 = (() => { const __wm_js_direct_4 = __wm_js_member("String" + "." + "fromCharCode"); return (__arg) => __wm_js_direct_4(__arg); })();
+const codeString_1437 = (() => { const __wm_js_direct_5 = __wm_js_member("String" + "." + "fromCharCode"); return (__arg) => __wm_js_direct_5(__arg); })();
 const lastIndexOf_1438__wm_native = __wm_js_member("String.prototype.lastIndexOf" + "." + "call");
 const lastIndexOf_1438__wm_d2 = (() => { const __wm_js_fn = lastIndexOf_1438__wm_native; return (__wm_js_arg_0, __wm_js_arg_1) => __wm_js_fn(__wm_js_arg_0, __wm_js_arg_1); })();
-const lastIndexOf_1438 = (() => { const __wm_js_direct_9 = lastIndexOf_1438__wm_native; return (__arg) => __wm_js_direct_9(...__arg); })();
+const lastIndexOf_1438 = (() => { const __wm_js_direct_6 = lastIndexOf_1438__wm_native; return (__arg) => __wm_js_direct_6(...__arg); })();
 const codes_1444 = (__arg) => {
 if (true) {
 const value_1439 = __arg;
@@ -4434,11 +4499,11 @@ return go_1450__wm_d2(values_1449, "");
 }
 __wm_fail("Match", "pattern match failure in function");
 };
-const wellFormed_1456 = (() => { const __wm_js_direct_10 = __wm_js_member("String.prototype.isWellFormed" + "." + "call"); return (__arg) => __wm_js_direct_10(__arg); })();
-const encodeURIComponent_1457 = (() => { const __wm_js_direct_11 = __wm_js_member("globalThis" + "." + "encodeURIComponent"); return (__arg) => __wm_js_direct_11(__arg); })();
-const decodeURIComponent_1458 = (() => { const __wm_js_direct_12 = __wm_js_member("globalThis" + "." + "decodeURIComponent"); return (__arg) => __wm_js_direct_12(__arg); })();
-const escape_1459 = (() => { const __wm_js_direct_13 = __wm_js_member("globalThis" + "." + "escape"); return (__arg) => __wm_js_direct_13(__arg); })();
-const unescape_1460 = (() => { const __wm_js_direct_14 = __wm_js_member("globalThis" + "." + "unescape"); return (__arg) => __wm_js_direct_14(__arg); })();
+const wellFormed_1456 = (() => { const __wm_js_direct_7 = __wm_js_member("String.prototype.isWellFormed" + "." + "call"); return (__arg) => __wm_js_direct_7(__arg); })();
+const encodeURIComponent_1457 = (() => { const __wm_js_direct_8 = __wm_js_member("globalThis" + "." + "encodeURIComponent"); return (__arg) => __wm_js_direct_8(__arg); })();
+const decodeURIComponent_1458 = (() => { const __wm_js_direct_9 = __wm_js_member("globalThis" + "." + "decodeURIComponent"); return (__arg) => __wm_js_direct_9(__arg); })();
+const escape_1459 = (() => { const __wm_js_direct_10 = __wm_js_member("globalThis" + "." + "escape"); return (__arg) => __wm_js_direct_10(__arg); })();
+const unescape_1460 = (() => { const __wm_js_direct_11 = __wm_js_member("globalThis" + "." + "unescape"); return (__arg) => __wm_js_direct_11(__arg); })();
 const encodeUtf8_1462 = (__arg) => {
 if (true) {
 const value_1461 = __arg;
@@ -5696,8 +5761,8 @@ __wm_define_module(
   "__wm_lib_subml_basis_subset_real_host",
   [],
   async () => {
-const numberOf_1777 = (() => { const __wm_js_direct_15 = __wm_js_member("Number"); return (__arg) => __wm_js_direct_15(__arg); })();
-const truncate_1778 = (() => { const __wm_js_direct_16 = __wm_js_member("Math" + "." + "trunc"); return (__arg) => __wm_js_direct_16(__arg); })();
+const numberOf_1777 = (() => { const __wm_js_direct_12 = __wm_js_member("Number"); return (__arg) => __wm_js_direct_12(__arg); })();
+const truncate_1778 = (__arg) => __wm_js_apply(__wm_js_member("Math" + "." + "trunc"), __arg, ["number"], "id", false);
 const rem_1781__wm_d2 = (dividend_1779, divisor_1780) => {
 return (dividend_1779 % divisor_1780);
 };
@@ -6903,25 +6968,25 @@ __wm_define_module(
 const Carrier_1144 = __wm_std_Monad["Carrier"];
 const Continue_ctor_44 = __wm_std_Monad["Continue"];
 const Stop_ctor_45 = __wm_std_Monad["Stop"];
-const __wm_js_module_17 = await import(__wm_library_js_1);
-const primResolve_3233 = (() => { const __wm_js_direct_18 = __wm_js_member_obj(__wm_js_module_17, "resolve"); return (__arg) => __wm_js_direct_18(__arg); })();
+const __wm_js_module_13 = await import(__wm_library_js_1);
+const primResolve_3233 = (() => { const __wm_js_direct_14 = __wm_js_member_obj(__wm_js_module_13, "resolve"); return (__arg) => __wm_js_direct_14(__arg); })();
 const primThen_3234__wm_d2 = (__wm_js_arg_0, __wm_js_arg_1) => {
-const __wm_js_fn = __wm_js_member_obj(__wm_js_module_17, "onSettled");
+const __wm_js_fn = __wm_js_member_obj(__wm_js_module_13, "onSettled");
 const __wm_js_converted_1 = __wm_js_to_js(__wm_js_arg_1, {"kind":"fn","params":["id"],"result":"id"});
 return __wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_converted_1), "id");
 };
-const primThen_3234 = (__arg) => __wm_js_apply(__wm_js_member_obj(__wm_js_module_17, "onSettled"), __arg, ["id",{"kind":"fn","params":["id"],"result":"id"}], "id", false);
+const primThen_3234 = (__arg) => __wm_js_apply(__wm_js_member_obj(__wm_js_module_13, "onSettled"), __arg, ["id",{"kind":"fn","params":["id"],"result":"id"}], "id", false);
 const primBoth_3235__wm_d3 = (__wm_js_arg_0, __wm_js_arg_1, __wm_js_arg_2) => {
-const __wm_js_fn = __wm_js_member_obj(__wm_js_module_17, "both");
+const __wm_js_fn = __wm_js_member_obj(__wm_js_module_13, "both");
 const __wm_js_converted_2 = __wm_js_to_js(__wm_js_arg_2, {"kind":"fn","params":["id"],"result":{"kind":"fn","params":["id"],"result":"id"}});
 return __wm_js_to_workman(__wm_js_fn(__wm_js_arg_0, __wm_js_arg_1, __wm_js_converted_2), "id");
 };
-const primBoth_3235 = (__arg) => __wm_js_apply(__wm_js_member_obj(__wm_js_module_17, "both"), __arg, ["id","id",{"kind":"fn","params":["id"],"result":{"kind":"fn","params":["id"],"result":"id"}}], "id", false);
-const primSettleAll_3236 = (() => { const __wm_js_direct_19 = __wm_js_member_obj(__wm_js_module_17, "settleAll"); return (__arg) => __wm_js_direct_19(__arg); })();
-const primRace_3237__wm_native = __wm_js_member_obj(__wm_js_module_17, "race");
+const primBoth_3235 = (__arg) => __wm_js_apply(__wm_js_member_obj(__wm_js_module_13, "both"), __arg, ["id","id",{"kind":"fn","params":["id"],"result":{"kind":"fn","params":["id"],"result":"id"}}], "id", false);
+const primSettleAll_3236 = (() => { const __wm_js_direct_15 = __wm_js_member_obj(__wm_js_module_13, "settleAll"); return (__arg) => __wm_js_direct_15(__arg); })();
+const primRace_3237__wm_native = __wm_js_member_obj(__wm_js_module_13, "race");
 const primRace_3237__wm_d2 = (() => { const __wm_js_fn = primRace_3237__wm_native; return (__wm_js_arg_0, __wm_js_arg_1) => __wm_js_fn(__wm_js_arg_0, __wm_js_arg_1); })();
-const primRace_3237 = (() => { const __wm_js_direct_20 = primRace_3237__wm_native; return (__arg) => __wm_js_direct_20(...__arg); })();
-const primPromise_3238 = (__arg) => __wm_js_apply(__wm_js_member_obj(__wm_js_module_17, "promise"), __arg, [{"kind":"fn","params":[{"kind":"fn","params":["id"],"result":"id"}],"result":"id"}], "id", false);
+const primRace_3237 = (() => { const __wm_js_direct_16 = primRace_3237__wm_native; return (__arg) => __wm_js_direct_16(...__arg); })();
+const primPromise_3238 = (__arg) => __wm_js_apply(__wm_js_member_obj(__wm_js_module_13, "promise"), __arg, [{"kind":"fn","params":[{"kind":"fn","params":["id"],"result":"id"}],"result":"id"}], "id", false);
 const fromResult_3240 = (__arg) => {
 if (true) {
 const result_3239 = __arg;

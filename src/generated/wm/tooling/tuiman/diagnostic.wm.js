@@ -162,7 +162,13 @@ const __wm_c_struct_to_buffer = (name, value) => {
   return buffer;
 };
 const __wm_js_to_workman = (value, converter) => {
+  if (typeof converter === "object" && converter.kind === "dict") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, __wm_js_to_workman(item, converter.item)]));
+  }
   if (converter === "option") return __wm_js_option_wrap(value);
+  if (typeof converter === "object" && converter.kind === "optional") {
+    return __wm_js_option_wrap(value == null ? value : __wm_js_to_workman(value, converter.item));
+  }
   if (typeof converter === "object" && converter.kind === "task") {
     return Promise.resolve(value).then(
       (result) => __wm_basis_Ok(__wm_js_to_workman(result, converter.item)),
@@ -189,7 +195,23 @@ const __wm_js_to_workman = (value, converter) => {
   return globalThis.Array.isArray(value) ? __wm_js_array_mark(value) : value;
 };
 const __wm_js_to_js = (value, converter) => {
+  if (typeof converter === "object" && converter.kind === "dict") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, __wm_js_to_js(item, converter.item)]));
+  }
+  if (converter === "number") {
+    if (typeof value === "number") return value;
+    if (typeof value === "bigint") {
+      const number = Number(value);
+      if (Number.isFinite(number) && BigInt(number) === value) return number;
+      throw new RangeError("PrecisionLoss: integer cannot be represented exactly as a JavaScript number");
+    }
+    throw new TypeError("expected a numeric JavaScript argument");
+  }
   if (converter === "option") return __wm_js_option_unwrap(value);
+  if (typeof converter === "object" && converter.kind === "optional") {
+    const item = __wm_js_option_unwrap(value);
+    return item == null ? item : __wm_js_to_js(item, converter.item);
+  }
   if (typeof converter === "object" && converter.kind === "task") {
     return Promise.resolve(value).then((result) => {
       if (result?.ctor === -3) return __wm_js_to_js(result.a0, converter.item);
@@ -222,6 +244,7 @@ const __wm_js_to_js = (value, converter) => {
   return value;
 };
 const __wm_js_apply = (fn, arg, converters, resultConverter, fallible) => {
+  const invoke = () => {
   // Convert in place; the extra map allocated a second array on every call.
   const arity = converters.length;
   let args;
@@ -235,17 +258,19 @@ const __wm_js_apply = (fn, arg, converters, resultConverter, fallible) => {
       args[index] = __wm_js_to_js(args[index], converters[index] ?? "id");
     }
   }
+  return fn(...args);
+  };
   if (fallible === "task") {
-    return __wm_js_task_from_thunk(() => fn(...args), resultConverter);
+    return __wm_js_task_from_thunk(invoke, resultConverter);
   }
   if (fallible === "result") {
     try {
-      return __wm_basis_Ok(__wm_js_to_workman(fn(...args), resultConverter));
+      return __wm_basis_Ok(__wm_js_to_workman(invoke(), resultConverter));
     } catch (error) {
       return __wm_basis_Err(__wm_js_error(error));
     }
   }
-  return __wm_js_to_workman(fn(...args), resultConverter);
+  return __wm_js_to_workman(invoke(), resultConverter);
 };
 const __wm_js_task_from_thunk = (thunk, resultConverter) => {
   try {
@@ -423,6 +448,16 @@ const __wm_i64_neg = (a) => __wm_i64_check(-a);
 const __wm_i64_rem = ([a, b]) => b === 0n
   ? __wm_fail("Panic", "Int64 division by zero")
   : a % b;
+const __wm_i64_div = ([a, b]) => {
+  if (b === 0n) return __wm_fail("Panic", "Int64 division by zero");
+  const q = a / b, r = a % b;
+  return __wm_i64_check(r !== 0n && (r < 0n) !== (b < 0n) ? q - 1n : q);
+};
+const __wm_i64_mod = ([a, b]) => {
+  if (b === 0n) return __wm_fail("Panic", "Int64 division by zero");
+  const r = a % b;
+  return r !== 0n && (r < 0n) !== (b < 0n) ? r + b : r;
+};
 const __wm_w8_wrap = (value) => (value) & 255;
 const __wm_w8_add = ([a, b]) => __wm_w8_wrap(a + b);
 const __wm_w8_sub = ([a, b]) => __wm_w8_wrap(a - b);
@@ -430,6 +465,9 @@ const __wm_w8_mul = ([a, b]) => __wm_w8_wrap(a * b);
 const __wm_w8_rem = ([a, b]) => b === 0
   ? __wm_fail("Panic", "Word8 division by zero")
   : a % b;
+const __wm_w8_div = ([a, b]) => b === 0
+  ? __wm_fail("Panic", "Word8 division by zero") : Math.floor(a / b);
+const __wm_w8_mod = __wm_w8_rem;
 const __wm_w16_wrap = (value) => (value) & 65535;
 const __wm_w16_add = ([a, b]) => __wm_w16_wrap(a + b);
 const __wm_w16_sub = ([a, b]) => __wm_w16_wrap(a - b);
@@ -437,6 +475,9 @@ const __wm_w16_mul = ([a, b]) => __wm_w16_wrap(a * b);
 const __wm_w16_rem = ([a, b]) => b === 0
   ? __wm_fail("Panic", "Word16 division by zero")
   : a % b;
+const __wm_w16_div = ([a, b]) => b === 0
+  ? __wm_fail("Panic", "Word16 division by zero") : Math.floor(a / b);
+const __wm_w16_mod = __wm_w16_rem;
 const __wm_w32_wrap = (value) => (value) >>> 0;
 const __wm_w32_add = ([a, b]) => __wm_w32_wrap(a + b);
 const __wm_w32_sub = ([a, b]) => __wm_w32_wrap(a - b);
@@ -444,12 +485,18 @@ const __wm_w32_mul = ([a, b]) => Math.imul(a, b) >>> 0;
 const __wm_w32_rem = ([a, b]) => b === 0
   ? __wm_fail("Panic", "Word32 division by zero")
   : a % b;
+const __wm_w32_div = ([a, b]) => b === 0
+  ? __wm_fail("Panic", "Word32 division by zero") : Math.floor(a / b);
+const __wm_w32_mod = __wm_w32_rem;
 const __wm_w64_add = ([a, b]) => BigInt.asUintN(64, a + b);
 const __wm_w64_sub = ([a, b]) => BigInt.asUintN(64, a - b);
 const __wm_w64_mul = ([a, b]) => BigInt.asUintN(64, a * b);
 const __wm_w64_rem = ([a, b]) => b === 0n
   ? __wm_fail("Panic", "Word64 division by zero")
   : a % b;
+const __wm_w64_div = ([a, b]) => b === 0n
+  ? __wm_fail("Panic", "Word64 division by zero") : a / b;
+const __wm_w64_mod = __wm_w64_rem;
 const __wm_f32_add = ([a, b]) => Math.fround(a + b);
 const __wm_f32_sub = ([a, b]) => Math.fround(a - b);
 const __wm_f32_mul = ([a, b]) => Math.fround(a * b);
@@ -467,6 +514,8 @@ const __wm_basis_Int32 = {
     return (r !== 0 && (r < 0) !== (b < 0) ? r + b : r) | 0;
   },
 };
+const __wm_i32_div = __wm_basis_Int32.div;
+const __wm_i32_mod = __wm_basis_Int32.mod;
 const __wm_basis_Json = {
   assert: (value) => value == null
     ? __wm_basis_Err(__wm_js_error(new Error("Json.assert failed")))
@@ -524,6 +573,8 @@ const __wm_op_add = ([a, b]) => a + b;
 const __wm_op_sub = (x) => __wm_is_tuple(x) ? x[0] - x[1] : -x;
 const __wm_op_mul = ([a, b]) => a * b;
 const __wm_op_div = ([a, b]) => a / b;
+const __wm_op_int_div = ([a, b]) => typeof a === 'bigint' ? __wm_i64_div([a, b]) : __wm_i32_div([a, b]);
+const __wm_op_int_mod = ([a, b]) => typeof a === 'bigint' ? __wm_i64_mod([a, b]) : __wm_i32_mod([a, b]);
 const __wm_op_mod = ([a, b]) => a % b;
 const __wm_op_concat = ([a, b]) => a + b;
 const __wm_op_lt = ([a, b]) => a < b;
@@ -700,7 +751,7 @@ __wm_define_module(
   "__wm_module_0",
   [],
   async () => {
-const __ffi_fromCharCode_fromCharCode_1_0 = (__arg) => __wm_js_apply(__wm_js_member("String" + "." + "fromCharCode"), __arg, ["id"], "id", "result");
+const __ffi_fromCharCode_fromCharCode_1_0 = (__arg) => __wm_js_apply(__wm_js_member("String" + "." + "fromCharCode"), __arg, ["number"], "id", "result");
 const esc_2 = __wm_tuple_call_2(Result.getOr, __ffi_fromCharCode_fromCharCode_1_0(27), "");
 const csi_3 = (esc_2 + "[");
 const alternateScreen_4 = (csi_3 + "?1049h");
