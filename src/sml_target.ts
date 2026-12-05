@@ -100,16 +100,7 @@ export async function smlCommand(args: string[]): Promise<number> {
     }
 
     const translatorArgs = ["sml-entry", out, "--basis", basis, ...adapters, entry];
-    const nativeBinary = Deno.env.get("WM_SML_TRANSLATOR") === "js"
-      ? undefined
-      : await nativeTranslator();
-    const translated = nativeBinary
-      ? await new Deno.Command(nativeBinary, {
-        args: translatorArgs,
-        stdout: "inherit",
-        stderr: "inherit",
-      }).output()
-      : await javaScriptTranslator(translatorArgs).output();
+    const translated = await runSubsetmlTranslator(translatorArgs);
     if (!translated.success) return 1;
 
     // The project names the adapters by the absolute paths given above; make them relative so the
@@ -145,6 +136,16 @@ export async function smlCommand(args: string[]): Promise<number> {
   }
 }
 
+/** Run the bundled SubsetML translator using the same backend for both CLI directions. */
+export async function runSubsetmlTranslator(args: string[]): Promise<Deno.CommandOutput> {
+  const nativeBinary = Deno.env.get("WM_SML_TRANSLATOR") === "js"
+    ? undefined
+    : await nativeTranslator();
+  return await (nativeBinary
+    ? new Deno.Command(nativeBinary, { args, stdout: "inherit", stderr: "inherit" })
+    : javaScriptTranslator(args)).output();
+}
+
 /** The native translator, built from the packaged SML on first use; undefined without MLton or
  * when the build fails, so the caller falls back to the JavaScript translator. */
 async function nativeTranslator(): Promise<string | undefined> {
@@ -174,7 +175,7 @@ async function nativeTranslator(): Promise<string | undefined> {
   const build = await Deno.makeTempDir({ dir: cache, prefix: "build-" });
   try {
     for (const [name, source] of files) await Deno.writeTextFile(join(build, name), source);
-    console.error("building the native SubsetML translator for wm sml; this happens once");
+    console.error("building the native SubsetML translator; this happens once");
     let built;
     try {
       built = await new Deno.Command("mlton", {

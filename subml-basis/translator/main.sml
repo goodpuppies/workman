@@ -96,19 +96,19 @@ structure Main = struct
       Lexer.LexError (msg, pos) => SubsetResult.Err (LexFailure (path, src, msg, pos))
     | Lexer.Tokens (tokens, comments) => SubsetResult.Ok (path, src, tokens, comments)
 
-  val parseSource = fn (path, src, tokens, comments) =>
-    case Parser.parseTokens (tokens, comments) of
+  val parseSourceWith = fn parser => fn (path, src, tokens, comments) =>
+    case parser (tokens, comments) of
       Parser.ParseError (msg, pos) => SubsetResult.Err (ParseFailure (path, src, msg, pos))
     | Parser.Program (phrases, comments) => SubsetResult.Ok (Parsed (path, src, phrases, comments))
 
   (* No reporting or exit inside the procedure; later transformations skip on Err. *)
-  val load = fn path =>
+  val loadWith = fn parser => fn path =>
     let
       val read = SubsetResult.viaErr (fn error => ReadFailure (path, error))
         (fn file => SubsetResult.map (SubsetIo.readFile file,
           fn bytes => (file, CompilerText.stringOf bytes)))
       val lex = SubsetResult.via lexSource
-      val parse = SubsetResult.via parseSource
+      val parse = SubsetResult.via (parseSourceWith parser)
 
       val loaded = read (SubsetResult.Ok path)
       val lexed = lex loaded
@@ -116,21 +116,23 @@ structure Main = struct
       parse lexed
     end
 
+  val load = loadWith Parser.parseTokens
+
   val sourceErrorText = fn
       ReadFailure (path, error) => path ^ ": " ^ SubsetIo.errorText error ^ "\n"
     | LexFailure (path, src, msg, pos) => errorLineKind (path, src, "lex error", msg, pos)
     | ParseFailure (path, src, msg, pos) => errorLineKind (path, src, "parse error", msg, pos)
 
   val usage = fn () =>
-    (eprint "usage: subsetml (check-portable | check | parse | fmt | roundtrip) FILE...\n       subsetml native OUTDIR FILE.sml...\n       subsetml sml-target (mlton | mlworks) OUTDIR [--adapter CHECKER.sml NATIVE.sml]... FILE.sml...\n       subsetml wm OUTDIR FILE...\n       subsetml sml OUTDIR [--panic-runtime R.wm] FILE.wm...\n       subsetml sml-entry OUTDIR [--basis DIR] [--panic-runtime R.wm] [--native-adapter[-if-used] CHECKER.wm NATIVE.sml STRUCTURE]... ENTRY.wm\n";
+    (eprint "usage: subsetml (check-portable | check | parse | fmt | roundtrip) FILE...\n       subsetml native OUTDIR FILE.sml...\n       subsetml sml-target (mlton | mlworks) OUTDIR [--adapter CHECKER.sml NATIVE.sml]... FILE.sml...\n       subsetml wm OUTDIR FILE...\n       subsetml wm-import OUTDIR FILE.sml... (also accepts prefix fun declarations)\n       subsetml sml OUTDIR [--panic-runtime R.wm] FILE.wm...\n       subsetml sml-entry OUTDIR [--basis DIR] [--panic-runtime R.wm] [--native-adapter[-if-used] CHECKER.wm NATIVE.sml STRUCTURE]... ENTRY.wm\n";
      SubsetProcess.exit SubsetProcess.failure)
 
   val finish = fn ok => SubsetProcess.exit (if ok then SubsetProcess.success else SubsetProcess.failure)
 
   (* Runs `f` on every file once all of them have parsed. *)
-  val withParsed = fn (files, f) =>
+  val withParsedWith = fn loader => fn (files, f) =>
     let
-      val loaded = SmlList.map load files
+      val loaded = SmlList.map loader files
       val parsed = SmlList.concat (SmlList.map (fn
           SubsetResult.Ok value =>
             (case value of Parsed (path, src, prog, comments) => [(path, src, prog, comments)])
@@ -139,6 +141,8 @@ structure Main = struct
       if SmlList.null files then usage ()
       else (if (SubsetList.length32 parsed = SubsetList.length32 files) then finish (f parsed) else finish false)
     end
+
+  val withParsed = fn args => withParsedWith load args
 
   val translate = fn (outDir, parsed) =>
     let
@@ -463,6 +467,8 @@ structure Main = struct
               | SubsetResult.Ok outputs =>
                   (SmlList.app (fn (name, text) => writeFile (outDir ^ "/" ^ name, text)) outputs; true))
         in parse (options, []) end
+    | "wm-import" :: outDir :: files =>
+        withParsedWith (loadWith Parser.parseImportTokens) (files, fn parsed => translate (outDir, parsed))
     | "wm" :: outDir :: files => withParsed (files, fn parsed => translate (outDir, parsed))
     | "sml-entry" :: outDir :: options =>
         let val rec parse = fn (remaining, basis, runtime, adapters) => case remaining of

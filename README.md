@@ -59,6 +59,7 @@ gives you the language server; other editors can start it with `wm lsp`
 - `wm repl` and `wm watch` for interactive sessions and re-running on save ([REPL guide](https://github.com/goodpuppies/workman/blob/main/docs/repl.md))
 - `wm compile hello.wm --executable -o hello` for standalone executables (Deno installation)
 - `wm test`, `wm problems` and `wm pakman` ([command-line tools](https://github.com/goodpuppies/workman/blob/main/docs/cli.md))
+- `wm translate --from sml` to convert SML syntax, including `fun`, to Workman ([syntax translation](docs/syntax-translation.md))
 - `wm sml` to compile a program to Standard ML for MLton ([SML target](https://github.com/goodpuppies/workman/blob/main/docs/sml-target.md))
 
 ## Documentation

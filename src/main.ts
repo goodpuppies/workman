@@ -49,6 +49,7 @@ const commands = new Set([
   "problems",
   "pakman",
   "sml",
+  "translate",
   "test",
   "todo",
   "what",
@@ -229,6 +230,10 @@ export async function main(args: string[]): Promise<number> {
       return await problemsCommand(commandArgs);
     case "pakman":
       return await pakmanCommand(commandArgs);
+    case "translate": {
+      const { translateCommand } = await import("./translate.ts");
+      return await translateCommand(commandArgs);
+    }
     case "sml": {
       const { smlCommand } = await import("./sml_target.ts");
       return await smlCommand(commandArgs);
@@ -605,6 +610,8 @@ commands:
                                 defaults to ./main.wm, or the only .wm file here
   test [paths...] [--filter s]  run the tests in *.test.wm files (testman, a proposal)
   pakman <command> [args]       the package manager (tooling/pakman); wm pakman help
+  translate --from sml <file.sml|-> [-o file.wm]
+                                translate SML syntax to WM; default output is stdout
   sml <file.wm> <out-dir> [--mlton]
                                 translate to SML for MLton (project.mlb); --mlton builds it
   todo <file.wm>                list errors, warnings, typed ? holes, and TODO comments

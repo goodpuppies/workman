@@ -451,9 +451,14 @@ structure Parser = struct
   (* Keywords that start an expression extending as far right as possible. *)
   val startsLowExp = fn ts => isKey ("fn", ts) orelse isKey ("case", ts) orelse isKey ("if", ts)
 
+  (* The import reader accepts derived `fun` syntax without changing strict SubsetML.
+     Keep the whole token stream in scope so generated parameters cannot capture source names. *)
+  val parseProgramWith = fn allowFun => fn sourceTokens =>
+  let
   val startsDec = fn ts =>
     isKey ("val", ts) orelse isKey ("type", ts) orelse isKey ("datatype", ts)
     orelse isKey ("open", ts) orelse isKey ("local", ts)
+    orelse (allowFun andalso isKey ("fun", ts))
 
   val rec parseExp = fn ts =>
     case peek ts of
@@ -629,6 +634,12 @@ structure Parser = struct
           bind (parseTyVarSeq (advance ts)) (fn vs => fn ts =>
             bind (parseValBind (false, [], [], ts)) (fn (plain, recs) => fn ts =>
               Done (DVal (p, vs, plain, recs), ts)))
+      | (TKey "fun", _) =>
+          if allowFun then
+            bind (parseTyVarSeq (advance ts)) (fn vs => fn ts =>
+              bind (separated (parseFunBind, "and", ts)) (fn bs => fn ts =>
+                Done (DVal (p, vs, [], bs), ts)))
+          else expected ("a declaration", ts)
       | (TKey "type", _) =>
           bind (separated (parseTypBind, "and", advance ts)) (fn bs => fn ts =>
             Done (DType (p, bs), ts))
@@ -655,6 +666,61 @@ structure Parser = struct
               bind (parseDecs ts) (fn body => fn ts =>
                 bind (expect ("end", ts)) (fn _ => fn ts => Done (DLocal (p, hidden, body), ts)))))
       | _ => expected ("a declaration", ts)
+    end
+
+  (* Prefix `fun` clauses lower to recursive curried functions. Match the complete
+     argument tuple only after all arguments arrive, as required by SML's derived form. *)
+  and parseFunBind = fn ts =>
+    let
+      val start = posOf ts
+      val rec arguments = fn (acc, ts) =>
+        if startsAtPat ts then
+          bind (parseAtPat ts) (fn pat => fn ts => arguments (pat :: acc, ts))
+        else (if SmlList.null acc then expected ("a function argument pattern", ts)
+        else Done (SmlList.rev acc, ts))
+      val clause = fn ts =>
+        bind (bindableId ("a prefix function name", ts)) (fn name => fn ts =>
+          bind (arguments ([], ts)) (fn pats => fn ts =>
+            let
+              val resultTy = if isKey (":", ts) then
+                  bind (parseTy (advance ts)) (fn ty => fn ts => Done (SOME ty, ts))
+                else Done (NONE, ts)
+            in
+              bind resultTy (fn ty => fn ts =>
+                bind (expect ("=", ts)) (fn _ => fn ts =>
+                  bind (parseExp ts) (fn body => fn ts =>
+                    Done ((name, pats, case ty of NONE => body | SOME t => ETyped (body, t)), ts))))
+            end))
+      val fresh = fn index =>
+        let
+          val rec choose = fn name =>
+            if SmlList.exists (fn (token, _) => case token of TId s => s = name | _ => false) sourceTokens
+            then choose (name ^ "x") else name
+        in choose ("subsetmlFunArg" ^ CompilerText.natural start ^ "_" ^ CompilerText.natural index) end
+      val lower = fn (name, first, body, rest) =>
+        let
+          val arity = SubsetList.length32 first
+          val clauses = (first, body) :: rest
+          val rec params = fn index =>
+            if index = arity then [] else fresh index :: params (index + 1)
+          val names = params 0
+          val value = case first of
+              [_] => EFn (SmlList.map (fn (pats, e) => case pats of
+                  [pat] => (pat, e) | _ => (PWild, e)) clauses)
+            | _ => SmlList.foldr (fn (arg, e) => EFn [(PId (start, ([], arg)), e)])
+                (ECase (ETuple (SmlList.map (fn arg => EId (start, ([], arg))) names),
+                  SmlList.map (fn (pats, e) => (PTuple pats, e)) clauses)) names
+        in (PId (start, ([], name)), value) end
+      val rec more = fn (name, first, body, acc, ts) =>
+        if isKey ("|", ts) then
+          bind (clause (advance ts)) (fn (next, pats, e) => fn ts =>
+            if next <> name then Fail ("function clauses must use the same name", start)
+            else (if SubsetList.length32 pats <> SubsetList.length32 first then
+              Fail ("function clauses must have the same number of arguments", start)
+            else more (name, first, body, (pats, e) :: acc, ts)))
+        else Done (lower (name, first, body, SmlList.rev acc), ts)
+    in
+      bind (clause ts) (fn (name, pats, body) => fn ts => more (name, pats, body, [], ts))
     end
 
   (* valbind ::= pat = exp <and valbind> | rec valbind. Bindings after `rec` are recursive. *)
@@ -783,6 +849,12 @@ structure Parser = struct
       phrases ([], ts)
     end
 
+  in
+    parseProgram sourceTokens
+  end
+
+  val parseProgram = parseProgramWith false
+
   (* Spec M1: a file contains at most one structure. *)
   val checkFile = fn prog =>
     let
@@ -804,13 +876,16 @@ structure Parser = struct
     | ParseError of string * pos
 
   (* A separate token entry point lets procedures preserve lexical vs parse failures. *)
-  val parseTokens = fn (ts, comments) =>
-    case parseProgram ts of
+  val parseTokensWith = fn allowFun => fn (ts, comments) =>
+    case parseProgramWith allowFun ts of
       Done (prog, _) =>
         (case checkFile prog of
            NONE => Program (prog, comments)
          | SOME error => let val (message, offset) = error in ParseError (message, offset) end)
     | Fail (message, offset) => ParseError (message, offset)
+
+  val parseTokens = parseTokensWith false
+  val parseImportTokens = parseTokensWith true
 
   val parse = fn src =>
     case Lexer.lex src of

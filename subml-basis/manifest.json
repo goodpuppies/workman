@@ -1,6 +1,6 @@
 {
   "source": "SubsetML",
-  "commit": "32c8f1472a165ee1aa68d54c9cbf1a84faed9065",
+  "commit": "79a3e556d4e0b69b73de21472baf83eea1f0cc68",
   "modules": [
     "SubsetBool",
     "SubsetBytes",
@@ -43,7 +43,7 @@
     "lib/subset_real_host.wm": "a4b5bcc3b7b2b9450c94175ef7f989c3df9f9f1ece28981700579d28045dfad3",
     "lib/subset_text_host.sml": "79d4c5c774d3ab5d6b0709938a593344b36a7bded98e40ffe90d1c87a22bf05f",
     "lib/subset_text_host.wm": "35ce852eb1707f6072f211e23d5d906602be32a1ec0c71bd52068004290e02f0",
-    "src/main.wm": "20105630f9bc3f707240d90103c5a0be87af213ec63842e047ced62944b6fbf0",
+    "src/main.wm": "c849f057b36f0ef66265b26257b1cb2f662cb787fbf161c025191e0068aa9c72",
     "src/subset_bool.sml": "a0d8b6d580d52caf53a86c561451b7b044a9ae4ac35bd17ceb85af1a69ac4f43",
     "src/subset_bytes.sml": "838ee97abeef4ca13487aa567ad8df3f15de1c98a85403e320a13b7a0c3a0b63",
     "src/subset_char.sml": "8d0d88a70231ace8bd1f0865cd2cef41c4fce503613ce2d80ec4c72939045769",
