@@ -25,8 +25,8 @@ let via = Monad.via;
 record StoreEntry = { name: String, version: String, path: String };
 
 let modeBits = match(mode) => {
-  Exec => { 493 }, -- 0755
-  Data => { 420 }  -- 0644
+  Exec => { (493: Real64.Real) }, -- 0755
+  Data => { (420: Real64.Real) }  -- 0644
 };
 
 -- What the store hash covers.
